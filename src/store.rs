@@ -165,7 +165,7 @@ impl<T: HttpTransport> VssStore<T> {
         }
         if version >= MAX_VERSION {
             return Err(Error::InvalidRequest {
-                details: "backup store version overflow".to_string(),
+                details: "store version overflow".to_string(),
             });
         }
         Ok(version + 1)
@@ -226,7 +226,7 @@ impl<T: HttpTransport> KvStore for VssStore<T> {
             };
             if value.len() > MAX_BLOB_LEN {
                 return Err(too_large(&format!(
-                    "backup is larger than {MAX_BLOB_LEN} bytes"
+                    "value is larger than {MAX_BLOB_LEN} bytes"
                 )));
             }
             let len = value.len();
@@ -330,7 +330,7 @@ impl<T: HttpTransport> KvStore for VssStore<T> {
                 count += crate::proto::count_list_entries(&body)
                     .ok_or_else(|| invalid(200, "Decode response: invalid list page"))?;
                 if count > MAX_LIST_KEYS {
-                    return Err(too_large("backup store list has too many keys"));
+                    return Err(too_large("store list has too many keys"));
                 }
                 let page = decode::<ListKeyVersionsResponse>(&body)?;
                 keys.extend(
@@ -343,7 +343,7 @@ impl<T: HttpTransport> KvStore for VssStore<T> {
                     _ => return Ok(keys),
                 }
             }
-            Err(too_large("backup store list has too many pages"))
+            Err(too_large("store list has too many pages"))
         })
     }
 }

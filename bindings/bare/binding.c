@@ -6,11 +6,11 @@
 #include <string.h>
 #include <uv.h>
 
-#include "rgb_vss.h"
+#include "vss_client.h"
 
 /* A preparation. A tagged JS object owns it until a commit or a release takes the reply. */
 typedef struct {
-  RvssReply *reply;
+  VssReply *reply;
 } vss_handle_t;
 
 /* No other object carries this tag, so no foreign or cloned value is unwrapped. */
@@ -27,14 +27,14 @@ typedef struct {
   js_ref_t *cb;
   int kind;
   uint8_t *parts[5];
-  RvssConfig config;
+  VssConfig config;
   int64_t known;
   uint8_t *attempts;
   size_t attempts_len;
   uint8_t *path;
   size_t path_len;
-  RvssReply *prepared;
-  RvssReply *result;
+  VssReply *prepared;
+  VssReply *result;
   bool read_ok;
   int64_t version;
 } vss_work_t;
@@ -72,7 +72,7 @@ copy_bytes (js_env_t *env, js_value_t *value, size_t *len) {
 static void
 read_config (js_env_t *env, js_value_t *obj, vss_work_t *w) {
   const char *names[5] = {"serverUrl", "storeId", "signingKey", "fingerprint", "network"};
-  RvssSlice *slices[5] = {&w->config.server_url, &w->config.store_id, &w->config.signing_key, &w->config.fingerprint, &w->config.network};
+  VssSlice *slices[5] = {&w->config.server_url, &w->config.store_id, &w->config.signing_key, &w->config.fingerprint, &w->config.network};
   for (int i = 0; i < 5; i++) {
     js_value_t *v;
     js_get_named_property(env, obj, names[i], &v);
@@ -113,27 +113,27 @@ on_work (uv_work_t *req) {
   vss_work_t *w = (vss_work_t *) req;
   switch (w->kind) {
   case TARGET:
-    w->result = rvss_target(&w->config);
+    w->result = vss_target(&w->config);
     break;
   case PREPARE: {
-    RvssSlice attempts = {w->attempts, w->attempts_len};
-    w->result = rvss_prepare(&w->config, w->known, attempts, (RvssSlice) {w->path, w->path_len});
+    VssSlice attempts = {w->attempts, w->attempts_len};
+    w->result = vss_prepare(&w->config, w->known, attempts, (VssSlice) {w->path, w->path_len});
     break;
   }
   case COMMIT:
-    w->result = rvss_commit(w->prepared);
-    rvss_free(w->prepared);
+    w->result = vss_commit(w->prepared);
+    vss_free(w->prepared);
     break;
   case RELEASE:
-    rvss_free(w->prepared);
+    vss_free(w->prepared);
     break;
   case READ: {
     if (w->path_len && memchr(w->path, 0, w->path_len)) break;
     /* The payload comes back in memory, so nothing reaches disk for a refused read. */
-    w->result = rvss_read(&w->config, (RvssSlice) {w->path, 0});
-    if (rvss_code(w->result) != 0) break;
+    w->result = vss_read(&w->config, (VssSlice) {w->path, 0});
+    if (vss_code(w->result) != 0) break;
     /* The worker writes and frees the payload. The event loop gets only the code and the version. */
-    w->version = rvss_version(w->result);
+    w->version = vss_version(w->result);
     w->read_ok = true;
     if (w->path_len) {
       /* Create the temporary file exclusively and write only through its descriptor.
@@ -148,7 +148,7 @@ on_work (uv_work_t *req) {
       bool ok = fd >= 0;
       if (ok) {
         strcpy(tmp, fs.path);
-        RvssSlice d = rvss_data(w->result);
+        VssSlice d = vss_data(w->result);
         ok = write_all(fd, d.ptr, d.len) && rename(tmp, (char *) w->path) == 0;
         if (!ok) remove(tmp);
         uv_fs_t close_req;
@@ -159,7 +159,7 @@ on_work (uv_work_t *req) {
       free(tmp);
       w->read_ok = ok;
     }
-    rvss_free(w->result);
+    vss_free(w->result);
     w->result = NULL;
     break;
   }
@@ -182,7 +182,7 @@ finalize_handle (js_env_t *env, void *data, void *hint) {
 }
 
 static js_value_t *
-reply_object (js_env_t *env, int32_t c, int64_t v, RvssSlice d) {
+reply_object (js_env_t *env, int32_t c, int64_t v, VssSlice d) {
   js_value_t *obj, *code, *version, *buf, *data;
   js_create_object(env, &obj);
   js_create_int32(env, c, &code);
@@ -218,18 +218,18 @@ on_after_work (uv_work_t *req, int status) {
   js_open_handle_scope(env, &scope);
   js_value_t *arg;
   if (w->kind == TARGET) {
-    RvssSlice d = rvss_data(w->result);
-    if (w->result && rvss_code(w->result) == 0) js_create_string_utf8(env, d.ptr, d.len, &arg);
+    VssSlice d = vss_data(w->result);
+    if (w->result && vss_code(w->result) == 0) js_create_string_utf8(env, d.ptr, d.len, &arg);
     else js_get_null(env, &arg);
   } else if (w->kind == RELEASE) {
     js_get_undefined(env, &arg);
   } else if (w->read_ok) {
-    arg = reply_object(env, 0, w->version, (RvssSlice) {NULL, 0});
+    arg = reply_object(env, 0, w->version, (VssSlice) {NULL, 0});
   } else {
-    RvssReply *r = w->result;
-    arg = r ? reply_object(env, rvss_code(r), rvss_version(r), rvss_data(r)) : reply_object(env, 6, 0, (RvssSlice) {NULL, 0});
+    VssReply *r = w->result;
+    arg = r ? reply_object(env, vss_code(r), vss_version(r), vss_data(r)) : reply_object(env, 6, 0, (VssSlice) {NULL, 0});
   }
-  if (w->kind == PREPARE && w->result && rvss_code(w->result) == 0) {
+  if (w->kind == PREPARE && w->result && vss_code(w->result) == 0) {
     vss_handle_t *h = calloc(1, sizeof(vss_handle_t));
     h->reply = w->result;
     js_value_t *handle;
@@ -238,7 +238,7 @@ on_after_work (uv_work_t *req, int status) {
     js_add_type_tag(env, handle, &handle_tag);
     js_set_named_property(env, arg, "handle", handle);
   } else {
-    if (w->result) rvss_free(w->result);
+    if (w->result) vss_free(w->result);
   }
   call_back(env, w->cb, arg);
   js_close_handle_scope(env, scope);
@@ -255,7 +255,7 @@ queue (js_env_t *env, vss_work_t *w, js_value_t *cb) {
 }
 
 static js_value_t *
-vss_target (js_env_t *env, js_callback_info_t *info) {
+addon_target (js_env_t *env, js_callback_info_t *info) {
   size_t argc = 2;
   js_value_t *argv[2];
   js_get_callback_info(env, info, &argc, argv, NULL, NULL);
@@ -267,7 +267,7 @@ vss_target (js_env_t *env, js_callback_info_t *info) {
 }
 
 static js_value_t *
-vss_prepare (js_env_t *env, js_callback_info_t *info) {
+addon_prepare (js_env_t *env, js_callback_info_t *info) {
   size_t argc = 5;
   js_value_t *argv[5];
   js_get_callback_info(env, info, &argc, argv, NULL, NULL);
@@ -288,7 +288,7 @@ vss_prepare (js_env_t *env, js_callback_info_t *info) {
 }
 
 /* Take the reply of a handle, so a later commit or release finds none. */
-static RvssReply *
+static VssReply *
 take_reply (js_env_t *env, js_value_t *value) {
   bool is_object, tagged = false;
   js_is_object(env, value, &is_object);
@@ -296,7 +296,7 @@ take_reply (js_env_t *env, js_value_t *value) {
   if (!tagged) return NULL;
   vss_handle_t *h;
   js_unwrap(env, value, (void **) &h);
-  RvssReply *reply = h->reply;
+  VssReply *reply = h->reply;
   h->reply = NULL;
   return reply;
 }
@@ -315,17 +315,17 @@ queue_handle (js_env_t *env, js_callback_info_t *info, int kind) {
 }
 
 static js_value_t *
-vss_commit (js_env_t *env, js_callback_info_t *info) {
+addon_commit (js_env_t *env, js_callback_info_t *info) {
   return queue_handle(env, info, COMMIT);
 }
 
 static js_value_t *
-vss_release (js_env_t *env, js_callback_info_t *info) {
+addon_release (js_env_t *env, js_callback_info_t *info) {
   return queue_handle(env, info, RELEASE);
 }
 
 static js_value_t *
-vss_read (js_env_t *env, js_callback_info_t *info) {
+addon_read (js_env_t *env, js_callback_info_t *info) {
   size_t argc = 3;
   js_value_t *argv[3];
   js_get_callback_info(env, info, &argc, argv, NULL, NULL);
@@ -345,11 +345,11 @@ vss_exports (js_env_t *env, js_value_t *exports) {
     js_create_function(env, name, -1, fn, NULL, &val); \
     js_set_named_property(env, exports, name, val); \
   }
-  V("target", vss_target)
-  V("prepare", vss_prepare)
-  V("commit", vss_commit)
-  V("release", vss_release)
-  V("read", vss_read)
+  V("target", addon_target)
+  V("prepare", addon_prepare)
+  V("commit", addon_commit)
+  V("release", addon_release)
+  V("read", addon_read)
 #undef V
   return exports;
 }

@@ -34,13 +34,13 @@ public class SmokeTest {
         public Slice.ByValue serverUrl, storeId, signingKey, fingerprint, network;
     }
 
-    public interface Rvss extends Library {
-        Pointer rvss_prepare(Config c, long known, Slice.ByValue attempts, Slice.ByValue path);
-        Pointer rvss_commit(Pointer prepared);
-        Pointer rvss_read(Config c, Slice.ByValue outPath);
-        int rvss_code(Pointer r);
-        long rvss_version(Pointer r);
-        void rvss_free(Pointer r);
+    public interface Vss extends Library {
+        Pointer vss_prepare(Config c, long known, Slice.ByValue attempts, Slice.ByValue path);
+        Pointer vss_commit(Pointer prepared);
+        Pointer vss_read(Config c, Slice.ByValue outPath);
+        int vss_code(Pointer r);
+        long vss_version(Pointer r);
+        void vss_free(Pointer r);
     }
 
     private static Slice.ByValue slice(byte[] bytes) {
@@ -65,7 +65,7 @@ public class SmokeTest {
         new Random(1).nextBytes(payload);
         Files.write(archive.toPath(), payload);
 
-        Rvss vss = Native.load("rgb_vss", Rvss.class);
+        Vss vss = Native.load("vss_client", Vss.class);
         Config c = new Config();
         c.serverUrl = text("http://10.0.2.2:8080/vss");
         c.storeId = text("android");
@@ -75,17 +75,17 @@ public class SmokeTest {
         c.fingerprint = text("73c5da0a");
         c.network = text("regtest");
 
-        Pointer prepared = vss.rvss_prepare(c, 0, slice(new byte[0]), text(archive.getPath()));
-        assertEquals(0, vss.rvss_code(prepared));
-        Pointer sent = vss.rvss_commit(prepared);
-        assertEquals(0, vss.rvss_code(sent));
-        vss.rvss_free(sent);
-        vss.rvss_free(prepared);
+        Pointer prepared = vss.vss_prepare(c, 0, slice(new byte[0]), text(archive.getPath()));
+        assertEquals(0, vss.vss_code(prepared));
+        Pointer sent = vss.vss_commit(prepared);
+        assertEquals(0, vss.vss_code(sent));
+        vss.vss_free(sent);
+        vss.vss_free(prepared);
 
-        Pointer read = vss.rvss_read(c, text(out.getPath()));
-        assertEquals(0, vss.rvss_code(read));
-        assertEquals(1, vss.rvss_version(read));
-        vss.rvss_free(read);
+        Pointer read = vss.vss_read(c, text(out.getPath()));
+        assertEquals(0, vss.vss_code(read));
+        assertEquals(1, vss.vss_version(read));
+        vss.vss_free(read);
         assertArrayEquals(payload, Files.readAllBytes(out.toPath()));
     }
 }

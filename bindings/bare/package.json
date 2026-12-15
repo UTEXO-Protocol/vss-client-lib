@@ -1,7 +1,7 @@
 {
-  "name": "@utexo/vss-bare",
+  "name": "@utexo/vss-client-bare",
   "version": "0.1.0",
-  "description": "VSS backup client for Bare, over the rgb_vss C library",
+  "description": "VSS client for Bare, over the vss_client C library",
   "license": "MIT",
   "main": "index.js",
   "addon": true,

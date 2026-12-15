@@ -5,10 +5,8 @@ use secp256k1::{Secp256k1, SecretKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{
-    BACKUP_NAMESPACE, Error, KvStore, MAX_VERSION, StoredValue, blob_id, check_new_version, open,
-    seal,
-};
+use super::{BACKUP_NAMESPACE, blob_id, open, seal};
+use crate::{Error, KvStore, MAX_VERSION, StoredValue, check_new_version};
 
 /// Number of attempt ids that a state keeps.
 const MAX_ATTEMPTS: usize = 16;
@@ -27,7 +25,7 @@ impl TargetState {
     }
 }
 
-/// One wallet backup in one store. `key` is [`crate::backup_key`].
+/// One wallet backup in one store. `key` is [`super::backup_key`].
 pub struct Backup<'a> {
     pub store: &'a dyn KvStore,
     pub key: String,

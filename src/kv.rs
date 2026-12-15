@@ -1,13 +1,11 @@
-//! The versioned key-value store that a backup goes through.
+//! A versioned key-value store and its limits.
 
 use std::future::Future;
 use std::pin::Pin;
 
 use crate::Error;
 
-/// Namespace of the wallet backup.
-pub const BACKUP_NAMESPACE: &str = "backup";
-/// Maximum size, in bytes, of a backup blob.
+/// Maximum size, in bytes, of a stored value.
 pub const MAX_BLOB_LEN: usize = 256 * 1024 * 1024;
 /// Maximum number of keys that `list` accepts.
 pub const MAX_LIST_KEYS: usize = 10_000;
@@ -68,7 +66,7 @@ pub fn check_new_version(new: i64, expected: Option<i64>) -> Result<i64, Error> 
     if new > MAX_VERSION {
         return Err(Error::InvalidResponse {
             status: 200,
-            details: "backup store version overflow".to_string(),
+            details: "store version overflow".to_string(),
         });
     }
     if new > expected.unwrap_or(0) {
@@ -76,13 +74,7 @@ pub fn check_new_version(new: i64, expected: Option<i64>) -> Result<i64, Error> 
     } else {
         Err(Error::InvalidResponse {
             status: 200,
-            details: "backup store returned no new version: versioned writes are required"
-                .to_string(),
+            details: "store returned no new version: versioned writes are required".to_string(),
         })
     }
-}
-
-/// Return the key of a wallet backup: `wallet/{fingerprint}/{network}`.
-pub fn backup_key(fingerprint: &str, network: &str) -> String {
-    format!("wallet/{fingerprint}/{network}")
 }

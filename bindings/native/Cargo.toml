@@ -1,16 +1,16 @@
 [package]
-name = "rgb-vss-native"
+name = "vss-client-native"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
 publish = false
 
 [lib]
-name = "rgb_vss"
+name = "vss_client"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
-rgb-lib-vss = { path = "../..", features = ["native"] }
+vss-client-lib = { path = "../..", features = ["native", "backup"] }
 hex = "0.4"
 zeroize = "1"
 
