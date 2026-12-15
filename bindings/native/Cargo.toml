@@ -1,0 +1,18 @@
+[package]
+name = "rgb-vss-native"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+name = "rgb_vss"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+rgb-lib-vss = { path = "../..", features = ["native"] }
+hex = "0.4"
+zeroize = "1"
+
+[dev-dependencies]
+prost = "0.11"

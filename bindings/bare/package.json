@@ -1,0 +1,24 @@
+{
+  "name": "@utexo/vss-bare",
+  "version": "0.1.0",
+  "description": "VSS backup client for Bare, over the rgb_vss C library",
+  "license": "MIT",
+  "main": "index.js",
+  "addon": true,
+  "files": ["index.js", "binding.c", "CMakeLists.txt", "prebuilds"],
+  "scripts": {
+    "test": "UV_THREADPOOL_SIZE=1 node node_modules/bare/bin/bare test/smoke.js"
+  },
+  "dependencies": {
+    "require-addon": "^1.1.0"
+  },
+  "devDependencies": {
+    "bare": "^1.21.0",
+    "bare-assert": "^1.0.0",
+    "bare-fs": "^4.0.0",
+    "bare-make": "^1.6.0",
+    "bare-structured-clone": "^2.0.1",
+    "bare-tcp": "^2.6.1",
+    "cmake-bare": "^1.4.0"
+  }
+}

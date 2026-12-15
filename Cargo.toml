@@ -1,0 +1,44 @@
+[workspace]
+members = [".", "bindings/native"]
+
+[package]
+name = "rgb-lib-vss"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "VSS backup client: blob encryption, SigsAuth, versioned store and upload rules"
+publish = false
+
+[features]
+default = []
+fetch = ["dep:gloo-net", "dep:js-sys", "dep:web-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures"]
+native = ["dep:reqwest", "dep:futures-executor"]
+
+[dependencies]
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+hex = "0.4"
+hkdf = "0.13"
+prost = "0.11"
+secp256k1 = { version = "0.29", features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+futures-executor = { version = "0.3", optional = true }
+getrandom = "0.2"
+gloo-net = { version = "0.6", optional = true, default-features = false, features = ["http"] }
+js-sys = { version = "0.3", optional = true }
+wasm-bindgen = { version = "0.2", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
+web-sys = { version = "0.3", optional = true, features = ["AbortSignal", "ReadableStream", "ReadableStreamDefaultReader", "RequestRedirect"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+reqwest = { version = "0.13", optional = true, default-features = false, features = ["blocking", "rustls"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+reqwest = { version = "0.13", optional = true, default-features = false, features = ["blocking", "native-tls-vendored"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
+
+[dev-dependencies]
+futures-executor = "0.3"
