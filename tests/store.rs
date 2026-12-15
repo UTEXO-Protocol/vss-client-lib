@@ -58,7 +58,7 @@ fn store(rec: &Recorder) -> VssStore<&Recorder> {
     VssStore::new("http://vss.test/vss/".into(), "store".into(), key(), rec)
 }
 
-fn kv(key: &str, version: i64, value: &[u8]) -> KeyValue {
+fn kv(key: &str, version: i64, value: impl Into<Vec<u8>>) -> KeyValue {
     KeyValue {
         key: key.into(),
         version,
@@ -66,12 +66,23 @@ fn kv(key: &str, version: i64, value: &[u8]) -> KeyValue {
     }
 }
 
-/// Request bytes encoded by rgb-lib-wasm `b99ebfb`.
-fn fixture(name: &str) -> Vec<u8> {
-    let v: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/wasm/requests.json")).unwrap();
-    hex::decode(v[name].as_str().unwrap()).unwrap()
+fn object(key: &str, version: i64, value: impl Into<Vec<u8>>) -> Vec<u8> {
+    GetObjectResponse {
+        value: Some(kv(key, version, value)),
+    }
+    .encode_to_vec()
 }
+
+/// Each request in order: its endpoint and the rgb-lib-wasm `b99ebfb` fixture of its body.
+const SENT: [(&str, Option<&str>); 7] = [
+    ("getObject", Some("getObject")),
+    ("putObjects", Some("putCreate")),
+    ("putObjects", Some("putReplace")),
+    ("putObjects", Some("putDelete")),
+    ("deleteObject", Some("deleteObject")),
+    ("listKeyVersions", None),
+    ("listKeyVersions", Some("listKeyVersions")),
+];
 
 #[test]
 fn requests_and_headers() {
@@ -79,13 +90,7 @@ fn requests_and_headers() {
     let s = store(&rec).with_list_page_size(NonZeroU16::new(2).unwrap());
     let name = "wallet/73c5da0a/Regtest";
     let full = format!("backup/{name}");
-    rec.reply(
-        200,
-        GetObjectResponse {
-            value: Some(kv(&full, 3, b"v")),
-        }
-        .encode_to_vec(),
-    );
+    rec.reply(200, object(&full, 3, b"v"));
     let got = block_on(s.read("backup", name)).unwrap().unwrap();
     assert_eq!((got.value, got.version), (b"v".to_vec(), 3));
     rec.reply(200, vec![])
@@ -105,32 +110,16 @@ fn requests_and_headers() {
     rec.reply(200, page(0, "t")).reply(200, page(0, ""));
     block_on(s.list("backup")).unwrap();
     let sent = rec.sent.borrow();
-    let urls: Vec<&str> = sent.iter().map(|r| r.url.as_str()).collect();
-    assert_eq!(
-        urls,
-        [
-            "http://vss.test/vss/getObject",
-            "http://vss.test/vss/putObjects",
-            "http://vss.test/vss/putObjects",
-            "http://vss.test/vss/putObjects",
-            "http://vss.test/vss/deleteObject",
-            "http://vss.test/vss/listKeyVersions",
-            "http://vss.test/vss/listKeyVersions",
-        ]
-    );
-    let names = [
-        "getObject",
-        "putCreate",
-        "putReplace",
-        "putDelete",
-        "deleteObject",
-    ];
-    for (r, name) in sent.iter().zip(names) {
-        assert_eq!(r.body, fixture(name), "{name}");
-    }
-    assert_eq!(sent[6].body, fixture("listKeyVersions"));
-    // The header holds the pubkey, the signature and the time, nothing else.
-    for r in sent.iter() {
+    let fixtures: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/wasm/requests.json")).unwrap();
+    assert_eq!(sent.len(), SENT.len());
+    for (r, (endpoint, name)) in sent.iter().zip(SENT) {
+        assert_eq!(r.url, format!("http://vss.test/vss/{endpoint}"));
+        if let Some(name) = name {
+            let want = hex::decode(fixtures[name].as_str().unwrap()).unwrap();
+            assert_eq!(r.body, want, "{name}");
+        }
+        // The header holds the pubkey, the signature and the time, nothing else.
         assert_eq!(r.authorization, auth_token(&key(), NOW));
     }
     assert_eq!(sent[0].max_response_len, MAX_GET_RESPONSE);
@@ -177,23 +166,22 @@ fn server_errors() {
     let s = store(&rec);
     rec.error(ErrorCode::NoSuchKeyException, "");
     assert!(block_on(s.read("backup", "k")).unwrap().is_none());
-    let d = |details: &str| details.to_string();
-    let cases = [
+    let msg = || "m".into();
+    for (code, want) in [
         (
             ErrorCode::ConflictException,
-            Error::Conflict { details: d("m") },
+            Error::Conflict { details: msg() },
         ),
         (
             ErrorCode::InvalidRequestException,
-            Error::InvalidRequest { details: d("m") },
+            Error::InvalidRequest { details: msg() },
         ),
         (
             ErrorCode::InternalServerException,
-            Error::Server { details: d("m") },
+            Error::Server { details: msg() },
         ),
-        (ErrorCode::AuthException, Error::Auth { details: d("m") }),
-    ];
-    for (code, want) in cases {
+        (ErrorCode::AuthException, Error::Auth { details: msg() }),
+    ] {
         rec.error(code, "m");
         let got = block_on(s.read("backup", "k")).unwrap_err();
         assert_eq!(
@@ -226,18 +214,9 @@ fn server_errors() {
     for body in [
         vec![],
         b"\xff".to_vec(),
-        GetObjectResponse {
-            value: Some(kv("backup/other", 1, b"")),
-        }
-        .encode_to_vec(),
-        GetObjectResponse {
-            value: Some(kv("backup/k", 0, b"")),
-        }
-        .encode_to_vec(),
-        GetObjectResponse {
-            value: Some(kv("backup/k", MAX_VERSION + 1, b"")),
-        }
-        .encode_to_vec(),
+        object("backup/other", 1, b""),
+        object("backup/k", 0, b""),
+        object("backup/k", MAX_VERSION + 1, b""),
     ] {
         rec.reply(200, body);
         assert!(matches!(
@@ -255,35 +234,27 @@ fn server_errors() {
     );
 }
 
+#[track_caller]
+fn too_large<T>(rec: &Recorder, status: u16, cap: usize, call: StoreFuture<'_, T>) {
+    rec.reply(status, vec![0; cap + 1]);
+    assert!(matches!(block_on(call), Err(Error::TooLarge { .. })));
+}
+
 #[test]
 fn response_caps() {
     let rec = Recorder::default();
     let s = store(&rec);
-    rec.reply(200, vec![0; MAX_OTHER_RESPONSE + 1]);
-    assert!(matches!(
-        block_on(s.write("backup", "k", vec![], None)),
-        Err(Error::TooLarge { .. })
-    ));
-    rec.reply(500, vec![0; MAX_OTHER_RESPONSE + 1]);
-    assert!(matches!(
-        block_on(s.read("backup", "k")),
-        Err(Error::TooLarge { .. })
-    ));
-    rec.reply(200, vec![0; MAX_LIST_RESPONSE + 1]);
-    assert!(matches!(
-        block_on(s.list("backup")),
-        Err(Error::TooLarge { .. })
-    ));
-    rec.reply(200, vec![0; MAX_GET_RESPONSE + 1]);
-    assert!(matches!(
-        block_on(s.read("backup", "k")),
-        Err(Error::TooLarge { .. })
-    ));
+    too_large(
+        &rec,
+        200,
+        MAX_OTHER_RESPONSE,
+        s.write("backup", "k", vec![], None),
+    );
+    too_large(&rec, 500, MAX_OTHER_RESPONSE, s.read("backup", "k"));
+    too_large(&rec, 200, MAX_LIST_RESPONSE, s.list("backup"));
+    too_large(&rec, 200, MAX_GET_RESPONSE, s.read("backup", "k"));
     // Within the response cap, over the blob limit.
-    let body = GetObjectResponse {
-        value: Some(kv("backup/k", 1, &vec![0; MAX_BLOB_LEN + 1])),
-    }
-    .encode_to_vec();
+    let body = object("backup/k", 1, vec![0; MAX_BLOB_LEN + 1]);
     assert!(body.len() <= MAX_GET_RESPONSE);
     rec.reply(200, body);
     assert!(matches!(

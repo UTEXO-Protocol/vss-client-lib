@@ -5,23 +5,27 @@
 mod common;
 
 use common::{FP, backup, upload};
+use serde_json::Value;
 use vss_client_lib::backup::*;
 use vss_client_lib::*;
 
 const URL: &str = "http://127.0.0.1:8080/vss";
+
+fn store_for(id: &str, secret: SecretKey) -> VssStore<NativeTransport> {
+    VssStore::new(
+        URL.into(),
+        id.into(),
+        secret,
+        NativeTransport::new().unwrap(),
+    )
+}
 
 /// A store with a fresh signing key, so each test has its own partition.
 fn store() -> (VssStore<NativeTransport>, SecretKey) {
     let mut bytes = [0u8; 32];
     getrandom::getrandom(&mut bytes).unwrap();
     let secret = SecretKey::from_slice(&bytes).unwrap();
-    let store = VssStore::new(
-        URL.into(),
-        "store".into(),
-        secret,
-        NativeTransport::new().unwrap(),
-    );
-    (store, secret)
+    (store_for("store", secret), secret)
 }
 
 #[test]
@@ -30,17 +34,14 @@ fn payloads_round_trip() {
     let (s, secret) = store();
     let b = backup(&s, &secret, "regtest");
     let mut state = TargetState::default();
-    for (i, len) in [0, 1, 238, 239, 240, 478, 600, 1024 * 1024]
+    for (len, version) in [0, 1, 238, 239, 240, 478, 600, 1024 * 1024]
         .into_iter()
-        .enumerate()
+        .zip(1..)
     {
         let mut payload = vec![0u8; len];
         getrandom::getrandom(&mut payload).unwrap();
-        assert_eq!(upload(&b, &payload, &mut state).unwrap(), i as i64 + 1);
-        assert_eq!(
-            block_on(b.download()).unwrap().unwrap(),
-            (payload, i as i64 + 1)
-        );
+        assert_eq!(upload(&b, &payload, &mut state).unwrap(), version);
+        assert_eq!(block_on(b.download()).unwrap().unwrap(), (payload, version));
     }
 }
 
@@ -73,18 +74,16 @@ fn stale_writer_and_new_install_conflict() {
 fn keys_list_and_remove_independently() {
     let (s, _) = store();
     assert_eq!(block_on(s.read("ns", "a")).unwrap(), None);
-    assert_eq!(
-        block_on(s.write("ns", "a", b"1".to_vec(), None)).unwrap(),
-        1
-    );
-    assert_eq!(
-        block_on(s.write("ns", "b", b"2".to_vec(), None)).unwrap(),
-        1
-    );
-    assert_eq!(
-        block_on(s.write("ns", "b", b"3".to_vec(), Some(1))).unwrap(),
-        2
-    );
+    for (key, value, known, new) in [
+        ("a", b"1", None, 1),
+        ("b", b"2", None, 1),
+        ("b", b"3", Some(1), 2),
+    ] {
+        assert_eq!(
+            block_on(s.write("ns", key, value.to_vec(), known)).unwrap(),
+            new
+        );
+    }
     let mut keys = block_on(s.list("ns")).unwrap();
     keys.sort();
     assert_eq!(keys, ["a", "b"]);
@@ -115,17 +114,11 @@ fn wrong_key_reads_nothing() {
 #[test]
 #[ignore = "needs the tests/server stack"]
 fn wasm_row_restores_and_commits() {
-    let row: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/wasm/row.json")).unwrap();
+    let row: Value = serde_json::from_str(include_str!("fixtures/wasm/row.json")).unwrap();
     let secret = SecretKey::from_slice(&std::array::from_fn::<u8, 32, _>(|i| i as u8 + 1)).unwrap();
     assert_eq!(pubkey_hex(&secret), row["pubkey"]);
     let store_id = row["store_id"].as_str().unwrap();
-    let s = VssStore::new(
-        URL.into(),
-        store_id.into(),
-        secret,
-        NativeTransport::new().unwrap(),
-    );
+    let s = store_for(store_id, secret);
     let (namespace, key) = row["key"].as_str().unwrap().split_once('/').unwrap();
     assert_eq!(namespace, BACKUP_NAMESPACE);
     assert_eq!(key, backup_key(FP, "Regtest"));
@@ -147,10 +140,8 @@ fn wasm_row_restores_and_commits() {
 #[test]
 #[ignore = "needs the tests/server stack"]
 fn rn_rows_restore_and_commit() {
-    let rows: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/rn/rows.json")).unwrap();
-    let state: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/rn/rgb-sdk-vss.json")).unwrap();
+    let rows: Value = serde_json::from_str(include_str!("fixtures/rn/rows.json")).unwrap();
+    let state: Value = serde_json::from_str(include_str!("fixtures/rn/rgb-sdk-vss.json")).unwrap();
     let derived = hex::decode("e3b51053c130876d0672c8536fb9b9af4243c7af00c70317883322e56cb7ed59");
     let cases = [
         (
@@ -170,12 +161,7 @@ fn rn_rows_restore_and_commit() {
         assert_eq!(pubkey_hex(&secret), row["pubkey"]);
         let store_id = row["store_id"].as_str().unwrap();
         let full_key = row["key"].as_str().unwrap();
-        let s = VssStore::new(
-            URL.into(),
-            store_id.into(),
-            secret,
-            NativeTransport::new().unwrap(),
-        );
+        let s = store_for(store_id, secret);
         let (namespace, key) = full_key.split_once('/').unwrap();
         assert_eq!(namespace, BACKUP_NAMESPACE);
         assert_eq!(key, backup_key(FP, "regtest"));

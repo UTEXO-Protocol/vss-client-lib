@@ -170,7 +170,7 @@ async function main () {
   fs.mkdirSync(names + '/dir')
   fs.writeFileSync(names + '/dir/keep', 'k')
   const failed = await vss.read(config, names + '/dir')
-  assert.deepStrictEqual([failed.code, failed.version], [6, 0])
+  assert.deepStrictEqual([failed.code, failed.version, failed.data.length], [6, 0, 0])
   assert.deepStrictEqual(fs.readdirSync(names).sort(), [long, 'dir'].sort())
   assert.deepStrictEqual(fs.readdirSync(names + '/dir'), ['keep'])
 

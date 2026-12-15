@@ -1,9 +1,10 @@
 //! The C API. The smoke test needs the tests/server stack:
 //! `cargo test -p vss-client-native -- --ignored`.
 
+#[path = "../../../tests/common/socket.rs"]
+mod socket;
+
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -96,24 +97,13 @@ fn commit(r: *mut VssReply) -> (i32, i64, Vec<u8>) {
 
 /// Answer every request with `status` and `body`. Count the requests.
 fn serve(status: u16, body: Vec<u8>) -> (String, Arc<AtomicUsize>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/vss", listener.local_addr().unwrap());
-    let count = Arc::new(AtomicUsize::new(0));
-    let seen = count.clone();
     let mut reply = format!(
         "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     )
     .into_bytes();
     reply.extend(body);
-    std::thread::spawn(move || {
-        for mut conn in listener.incoming().flatten() {
-            seen.fetch_add(1, Ordering::SeqCst);
-            let _ = conn.read(&mut [0u8; 65536]);
-            let _ = conn.write_all(&reply);
-        }
-    });
-    (url, count)
+    socket::listen("/vss", 65536, Some(reply))
 }
 
 fn refusal(code: ErrorCode) -> Vec<u8> {
@@ -124,11 +114,11 @@ fn refusal(code: ErrorCode) -> Vec<u8> {
     .encode_to_vec()
 }
 
-/// A `getObject` reply that holds `value` at version 2.
-fn object(value: Vec<u8>) -> Vec<u8> {
+/// A `getObject` reply that holds `value` at `version`.
+fn object(value: Vec<u8>, version: i64) -> Vec<u8> {
     let kv = KeyValue {
         key: "backup/wallet/73c5da0a/regtest".into(),
-        version: 2,
+        version,
         value,
     };
     GetObjectResponse { value: Some(kv) }.encode_to_vec()
@@ -210,8 +200,8 @@ fn read_codes() {
         (401, refusal(ErrorCode::AuthException), 3),
         (401, b"\xff".to_vec(), 3),
         (403, b"\xff".to_vec(), 3),
-        (200, object(b"not a blob".to_vec()), 5),
-        (200, object(foreign), 5),
+        (200, object(b"not a blob".to_vec(), 2), 5),
+        (200, object(foreign, 2), 5),
     ] {
         let (url, _) = serve(status, body);
         assert_eq!(read(&config(&url, &key), slice(b"")).0, code, "{status}");
@@ -221,13 +211,10 @@ fn read_codes() {
 #[test]
 fn version_over_the_limit_writes_nothing() {
     let key = [5u8; 32];
-    let blob = seal(b"p", "73c5da0a", &SecretKey::from_slice(&key).unwrap()).unwrap();
-    let kv = KeyValue {
-        key: "backup/wallet/73c5da0a/regtest".into(),
-        version: MAX_VERSION + 1,
-        value: blob.bytes,
-    };
-    let (url, _) = serve(200, GetObjectResponse { value: Some(kv) }.encode_to_vec());
+    let blob = seal(b"p", "73c5da0a", &SecretKey::from_slice(&key).unwrap())
+        .unwrap()
+        .bytes;
+    let (url, _) = serve(200, object(blob, MAX_VERSION + 1));
     let out = format!("{}/over-limit.out", env!("CARGO_TARGET_TMPDIR"));
     let _ = std::fs::remove_file(&out);
     assert_eq!(read(&config(&url, &key), slice(out.as_bytes())).0, 6);
@@ -242,7 +229,7 @@ fn prepare_returns_the_recovered_version() {
     let secret = SecretKey::from_slice(&key).unwrap();
     let own = seal(b"p", "73c5da0a", &secret).unwrap().bytes;
     let id = hex::decode(blob_id(&own).unwrap()).unwrap();
-    let (url, _) = serve(200, object(own));
+    let (url, _) = serve(200, object(own, 2));
     let c = config(&url, &key);
     let path = archive("recovered", 10);
     let (code, version, saved) = take(prepare(&c, 1, &id, slice(path.as_bytes())));
@@ -255,17 +242,8 @@ fn prepare_returns_the_recovered_version() {
 
 #[test]
 fn second_commit_returns_6_and_sends_nothing() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     // The URL holds a credential: no reply may show it.
-    let url = format!("http://{}/s3cr3t", listener.local_addr().unwrap());
-    let accepted = Arc::new(AtomicUsize::new(0));
-    let count = accepted.clone();
-    std::thread::spawn(move || {
-        for mut conn in listener.incoming().flatten() {
-            count.fetch_add(1, Ordering::SeqCst);
-            let _ = conn.read(&mut [0u8; 4096]);
-        }
-    });
+    let (url, accepted) = socket::listen("/s3cr3t", 4096, None);
     let key = [5u8; 32];
     let path = archive("commit", 100);
     let prepared = prepare(&config(&url, &key), 0, &[], slice(path.as_bytes()));

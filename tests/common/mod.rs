@@ -18,9 +18,7 @@ pub fn upload(b: &Backup, payload: &[u8], state: &mut TargetState) -> Result<i64
     let up = block_on(b.prepare(payload, state.clone()))?;
     *state = up.state().clone();
     let version = block_on(up.commit())?;
-    *state = TargetState {
-        version: Some(version),
-        attempts: vec![],
-    };
+    state.version = Some(version);
+    state.attempts.clear();
     Ok(version)
 }

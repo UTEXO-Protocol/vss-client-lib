@@ -16,7 +16,6 @@ services:
   vss-server:
     build:
       context: ${VSS_SERVER_CONTEXT:-./vss-server}
-      dockerfile: Dockerfile
     ports:
       - "8080:8080"
     environment:
