@@ -1,0 +1,423 @@
+//! The upload rules through [`VssStore`], on a recording transport that acts as vss-server
+//! and can lose or repeat a request.
+
+mod common;
+
+use std::cell::{Cell, RefCell};
+
+use common::upload;
+use futures_executor::block_on;
+use prost::Message;
+use rgb_lib_vss::proto::*;
+use rgb_lib_vss::*;
+
+const FP: &str = "73c5da0a";
+
+#[derive(Clone, Copy)]
+enum Fault {
+    /// The write is applied and its response is lost.
+    DropResponse,
+    /// The write is applied twice: the second delivery answers.
+    Duplicate,
+}
+
+/// A vss-server that holds one object.
+#[derive(Default)]
+struct Server {
+    value: RefCell<Option<StoredValue>>,
+    fault: Cell<Option<Fault>>,
+    offline: Cell<bool>,
+    writes: Cell<usize>,
+}
+
+fn answer(status: u16, body: Vec<u8>) -> HttpResponse {
+    HttpResponse { status, body }
+}
+
+fn refuse(code: ErrorCode) -> HttpResponse {
+    let error_code = code as i32;
+    let message = "refused".to_string();
+    answer(
+        409,
+        ErrorResponse {
+            error_code,
+            message,
+        }
+        .encode_to_vec(),
+    )
+}
+
+impl Server {
+    fn put(&self, item: &KeyValue) -> HttpResponse {
+        let mut cur = self.value.borrow_mut();
+        let version = match cur.as_ref() {
+            None if item.version == 0 => 1,
+            Some(c) if c.version == item.version => item.version + 1,
+            _ => return refuse(ErrorCode::ConflictException),
+        };
+        let value = item.value.clone();
+        *cur = Some(StoredValue { value, version });
+        answer(200, vec![])
+    }
+    fn set(&self, value: Vec<u8>, version: i64) {
+        *self.value.borrow_mut() = Some(StoredValue { value, version });
+    }
+    fn get(&self) -> Option<StoredValue> {
+        self.value.borrow().clone()
+    }
+}
+
+impl HttpTransport for &Server {
+    fn post(&self, request: HttpRequest) -> StoreFuture<'_, HttpResponse> {
+        Box::pin(async move {
+            let lost = || Error::Network {
+                details: "lost".into(),
+            };
+            if self.offline.get() {
+                return Err(lost());
+            }
+            if request.url.ends_with("/getObject") {
+                let key = GetObjectRequest::decode(&request.body[..]).unwrap().key;
+                return Ok(match self.get() {
+                    Some(v) => {
+                        let value = Some(KeyValue {
+                            key,
+                            version: v.version,
+                            value: v.value,
+                        });
+                        answer(200, GetObjectResponse { value }.encode_to_vec())
+                    }
+                    None => refuse(ErrorCode::NoSuchKeyException),
+                });
+            }
+            assert!(request.url.ends_with("/putObjects"));
+            let put = PutObjectRequest::decode(&request.body[..]).unwrap();
+            let item = &put.transaction_items[0];
+            self.writes.set(self.writes.get() + 1);
+            match self.fault.take() {
+                None => Ok(self.put(item)),
+                Some(Fault::DropResponse) => {
+                    self.put(item);
+                    Err(lost())
+                }
+                Some(Fault::Duplicate) => {
+                    self.put(item);
+                    Ok(self.put(item))
+                }
+            }
+        })
+    }
+    fn unix_secs(&self) -> Result<u64, Error> {
+        Ok(1_700_000_000)
+    }
+}
+
+fn secret() -> SecretKey {
+    SecretKey::from_slice(&[3; 32]).unwrap()
+}
+
+fn setup(server: &Server) -> (TargetState, Backup<'_>) {
+    let s = Box::leak(Box::new(secret()));
+    let store = VssStore::new("http://vss.test/vss".into(), "store".into(), *s, server);
+    let b = Backup {
+        store: Box::leak(Box::new(store)),
+        key: backup_key(FP, "regtest"),
+        fingerprint: FP,
+        secret: s,
+    };
+    let mut state = TargetState::default();
+    assert_eq!(upload(&b, b"p1", &mut state).unwrap(), 1);
+    (state, b)
+}
+
+#[test]
+fn dropped_response_then_next_upload() {
+    let mem = Server::default();
+    let (mut state, b) = setup(&mem);
+    mem.fault.set(Some(Fault::DropResponse));
+    assert!(matches!(
+        upload(&b, b"p2", &mut state),
+        Err(Error::Network { .. })
+    ));
+    assert_eq!(state.attempts.len(), 1);
+    // Retries while offline keep the state.
+    mem.offline.set(true);
+    let kept = state.clone();
+    for _ in 0..2 {
+        assert!(matches!(
+            upload(&b, b"p3", &mut state),
+            Err(Error::Network { .. })
+        ));
+    }
+    assert_eq!(state, kept);
+    mem.offline.set(false);
+    assert_eq!(upload(&b, b"p3", &mut state).unwrap(), 3);
+    assert_eq!(
+        block_on(b.download()).unwrap().unwrap(),
+        (b"p3".to_vec(), 3)
+    );
+}
+
+#[test]
+fn duplicate_delivery_counts_as_done() {
+    let mem = Server::default();
+    let (mut state, b) = setup(&mem);
+    mem.fault.set(Some(Fault::Duplicate));
+    assert_eq!(upload(&b, b"p2", &mut state).unwrap(), 2);
+    assert_eq!(upload(&b, b"p3", &mut state).unwrap(), 3);
+}
+
+#[test]
+fn late_earlier_attempt_is_overwritten() {
+    let mem = Server::default();
+    let (mut state, b) = setup(&mem);
+    // Attempt A is saved and its write is held back.
+    let a = block_on(b.prepare(b"a", state.clone())).unwrap();
+    state = a.state().clone();
+    // Attempt B is saved, then A arrives.
+    let up = block_on(b.prepare(b"b", state)).unwrap();
+    assert_eq!(up.state().attempts.len(), 2);
+    assert_eq!(block_on(a.commit()).unwrap(), 2);
+    // B conflicts at 1, finds the own attempt A and writes once at 2.
+    assert_eq!(block_on(up.commit()).unwrap(), 3);
+    assert_eq!(block_on(b.download()).unwrap().unwrap(), (b"b".to_vec(), 3));
+}
+
+#[test]
+fn late_attempt_at_max_version_sends_nothing() {
+    let mem = Server::default();
+    let (state, b) = setup(&mem);
+    let a = block_on(b.prepare(b"a", state)).unwrap();
+    let up = block_on(b.prepare(b"b", a.state().clone())).unwrap();
+    block_on(a.commit()).unwrap();
+    // The own attempt A is stored at MAX_VERSION: B's retry has no next version.
+    mem.set(mem.get().unwrap().value, MAX_VERSION);
+    let writes = mem.writes.get();
+    assert!(matches!(
+        block_on(up.commit()),
+        Err(Error::InvalidRequest { .. })
+    ));
+    assert_eq!(mem.writes.get(), writes + 1);
+}
+
+#[test]
+fn death_before_final_save() {
+    let mem = Server::default();
+    let (mut state, b) = setup(&mem);
+    let up = block_on(b.prepare(b"p2", state.clone())).unwrap();
+    state = up.state().clone();
+    assert_eq!(block_on(up.commit()).unwrap(), 2);
+    // The final save never happens: the state still says version 1.
+    assert_eq!(state.version, Some(1));
+    assert_eq!(upload(&b, b"p3", &mut state).unwrap(), 3);
+}
+
+#[test]
+fn failed_save_before_commit_sends_nothing() {
+    let mem = Server::default();
+    let (mut state, b) = setup(&mem);
+    let writes = mem.writes.get();
+    // The platform cannot save the new state, so it drops the preparation.
+    drop(block_on(b.prepare(b"p2", state.clone())).unwrap());
+    assert_eq!(mem.writes.get(), writes);
+    assert_eq!(upload(&b, b"p3", &mut state).unwrap(), 2);
+}
+
+/// A store that holds one version and returns it from every write. It counts the writes.
+struct Stuck(i64, Cell<usize>);
+
+impl KvStore for Stuck {
+    fn read<'a>(&'a self, _: &'a str, _: &'a str) -> StoreFuture<'a, Option<StoredValue>> {
+        let version = self.0;
+        Box::pin(async move {
+            Ok(Some(StoredValue {
+                value: vec![],
+                version,
+            }))
+        })
+    }
+    fn write<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: Vec<u8>,
+        _: Option<i64>,
+    ) -> StoreFuture<'a, i64> {
+        self.1.set(self.1.get() + 1);
+        Box::pin(async { Ok(self.0) })
+    }
+    fn remove<'a>(&'a self, _: &'a str, _: &'a str, _: Option<i64>) -> StoreFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+    fn list<'a>(&'a self, _: &'a str) -> StoreFuture<'a, Vec<String>> {
+        Box::pin(async { Ok(vec![]) })
+    }
+}
+
+#[test]
+fn write_without_a_new_version_is_refused() {
+    // Zero on a create, then the known version unchanged and decreased.
+    for (returned, known) in [(0, None), (3, Some(3)), (2, Some(3))] {
+        let store = Stuck(returned, Cell::new(0));
+        let secret = secret();
+        let b = Backup {
+            store: &store,
+            key: backup_key(FP, "regtest"),
+            fingerprint: FP,
+            secret: &secret,
+        };
+        let state = TargetState {
+            version: known,
+            attempts: vec![],
+        };
+        let up = block_on(b.prepare(b"p", state)).unwrap();
+        assert!(
+            matches!(block_on(up.commit()), Err(Error::InvalidResponse { .. })),
+            "{returned} after {known:?}"
+        );
+    }
+}
+
+#[test]
+fn custom_store_at_max_version() {
+    let secret = secret();
+    let commit = |store: &Stuck, known| {
+        let b = Backup {
+            store,
+            key: backup_key(FP, "regtest"),
+            fingerprint: FP,
+            secret: &secret,
+        };
+        let state = TargetState {
+            version: known,
+            attempts: vec![],
+        };
+        block_on(block_on(b.prepare(b"p", state)).unwrap().commit())
+    };
+    // A write that reaches MAX_VERSION is sent and accepted.
+    let store = Stuck(MAX_VERSION, Cell::new(0));
+    assert_eq!(commit(&store, Some(MAX_VERSION - 1)).unwrap(), MAX_VERSION);
+    // A write past MAX_VERSION is refused before it is sent.
+    let store = Stuck(MAX_VERSION + 1, Cell::new(0));
+    assert!(matches!(
+        commit(&store, Some(MAX_VERSION)),
+        Err(Error::InvalidRequest { .. })
+    ));
+    assert_eq!(store.1.get(), 0);
+    // A returned version past MAX_VERSION is refused.
+    assert!(matches!(
+        commit(&store, Some(MAX_VERSION - 1)),
+        Err(Error::InvalidResponse { .. })
+    ));
+    // A stored version outside 1..=MAX_VERSION is refused.
+    for version in [0, MAX_VERSION + 1] {
+        let store = Stuck(version, Cell::new(0));
+        let b = Backup {
+            store: &store,
+            key: backup_key(FP, "regtest"),
+            fingerprint: FP,
+            secret: &secret,
+        };
+        assert!(
+            matches!(block_on(b.version()), Err(Error::InvalidResponse { .. })),
+            "{version}"
+        );
+    }
+}
+
+#[test]
+fn own_attempt_that_does_not_open() {
+    let mem = Server::default();
+    let (mut state, b) = setup(&mem);
+    let up = block_on(b.prepare(b"p2", state.clone())).unwrap();
+    state = up.state().clone();
+    let id = hex::decode(&state.attempts[0]).unwrap();
+    let mut damaged = vec![1u8];
+    damaged.extend(id);
+    damaged.extend([0u8; 40]);
+    mem.set(damaged, 5);
+    assert_eq!(upload(&b, b"p3", &mut state).unwrap(), 6);
+}
+
+#[test]
+fn foreign_value_and_stale_writers_conflict() {
+    let mem = Server::default();
+    let (mut state, b) = setup(&mem);
+    let foreign = seal(b"other", FP, &secret()).unwrap().bytes;
+    mem.set(foreign.clone(), 2);
+    let writes = mem.writes.get();
+    // A stale device without attempts.
+    assert!(matches!(
+        upload(&b, b"p2", &mut state.clone()),
+        Err(Error::Conflict { .. })
+    ));
+    // A new install that has not restored.
+    assert!(matches!(
+        upload(&b, b"p2", &mut TargetState::default()),
+        Err(Error::Conflict { .. })
+    ));
+    // A stale device with attempts: prepare refuses and sends nothing.
+    state.attempts = vec!["00".repeat(32)];
+    let w = mem.writes.get();
+    assert!(matches!(
+        block_on(b.prepare(b"p2", state)),
+        Err(Error::Conflict { .. })
+    ));
+    assert_eq!(mem.writes.get(), w);
+    assert_eq!(
+        mem.get().unwrap(),
+        StoredValue {
+            value: foreign,
+            version: 2
+        }
+    );
+    assert_eq!(mem.writes.get(), writes + 2);
+}
+
+#[test]
+fn absent_with_known_version_creates_again() {
+    let mem = Server::default();
+    let (mut state, b) = setup(&mem);
+    *mem.value.borrow_mut() = None;
+    // An unsettled attempt makes prepare read the absent object.
+    state.attempts = vec!["00".repeat(32)];
+    let up = block_on(b.prepare(b"p2", state.clone())).unwrap();
+    assert_eq!(up.state().version, Some(1));
+    assert_eq!(block_on(up.commit()).unwrap(), 1);
+}
+
+#[test]
+fn attempts_keep_newest_sixteen() {
+    let mem = Server::default();
+    let (mut state, b) = setup(&mem);
+    let seeds: Vec<String> = (0..16).map(|i| format!("{i:064x}")).collect();
+    state.attempts = seeds.clone();
+    let mut ids = vec![];
+    for _ in 0..20 {
+        let up = block_on(b.prepare(b"x", state.clone())).unwrap();
+        state = up.state().clone();
+        ids.push(state.attempts.last().unwrap().clone());
+        if ids.len() == 1 {
+            // The oldest id drops and the new id follows the other 15 in order.
+            assert_eq!(state.attempts[..15], seeds[1..]);
+        }
+    }
+    assert_eq!(state.attempts, ids[4..]);
+}
+
+#[test]
+fn state_reads_rn_schema() {
+    let json = r#"{"version":3,"attempts":["aa"]}"#;
+    let s: TargetState = serde_json::from_str(json).unwrap();
+    assert_eq!(
+        s,
+        TargetState {
+            version: Some(3),
+            attempts: vec!["aa".into()]
+        }
+    );
+    assert_eq!(
+        serde_json::to_string(&TargetState::default()).unwrap(),
+        r#"{"attempts":[]}"#
+    );
+}
