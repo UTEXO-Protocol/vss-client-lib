@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --features rgb-lib-vss/native,rgb-lib-vss/fetch -- -D warnings
+      - run: cargo clippy -p rgb-lib-vss --target wasm32-unknown-unknown --features fetch -- -D warnings
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --workspace --features rgb-lib-vss/native
+
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - run: cargo build -p rgb-lib-vss --target wasm32-unknown-unknown --features fetch
+      - run: cargo build -p rgb-lib-vss --features fetch
+      - name: No reqwest under fetch, no gloo-net under native
+        run: |
+          fetch=$(cargo tree -p rgb-lib-vss -e normal --features fetch)
+          native=$(cargo tree -p rgb-lib-vss -e normal --features native)
+          if grep -q reqwest <<<"$fetch"; then echo "reqwest under fetch" >&2; exit 1; fi
+          if grep -q gloo-net <<<"$native"; then echo "gloo-net under native" >&2; exit 1; fi
+
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: sudo apt-get update && sudo apt-get install -y lld
+      - run: cargo build -p rgb-vss-native --release
+      - run: test -f target/release/librgb_vss.so && test -f target/release/librgb_vss.a
+      - working-directory: bindings/bare
+        run: |
+          npm ci
+          npx bare-make generate
+          npx bare-make build
+          npx bare-make install
+      - run: docker compose -f tests/server/docker-compose.yml up -d --build --wait
+      - run: tests/server/wait.sh
+      - run: cargo test --features native --test server -- --ignored
+      - run: cargo test -p rgb-vss-native -- --ignored
+      - working-directory: bindings/bare
+        run: mkdir -p smoke && npm test -- smoke
+      - if: always()
+        run: docker compose -f tests/server/docker-compose.yml down -v
+
+  wasm-b99ebfb:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: rgb-lib-vss
+      - uses: actions/checkout@v4
+        with:
+          repository: dcorral/rgb-lib-wasm
+          ref: b99ebfb30af9ed5e2ee1e2cf5907b278ca0f8693
+          path: rgb-lib-wasm
+      - uses: dtolnay/rust-toolchain@stable
+      - working-directory: rgb-lib-wasm
+        run: |
+          cat ../rgb-lib-vss/tests/b99ebfb/crate_blob.rs >> src/wallet/backup_store.rs
+          cargo add --dev rgb-lib-vss --path ../rgb-lib-vss
+          cargo test --lib crate_blob
