@@ -1,4 +1,4 @@
-const binding = require('require-addon')('.', __filename)
+const binding = require.addon('.', __filename)
 
 // config: { serverUrl, storeId, signingKey (32 bytes), fingerprint, network }
 

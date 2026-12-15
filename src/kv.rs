@@ -63,18 +63,15 @@ pub trait KvStore {
 /// Accept a new version only when it is greater than the expected one and at most
 /// [`MAX_VERSION`].
 pub fn check_new_version(new: i64, expected: Option<i64>) -> Result<i64, Error> {
-    if new > MAX_VERSION {
-        return Err(Error::InvalidResponse {
-            status: 200,
-            details: "store version overflow".to_string(),
-        });
-    }
-    if new > expected.unwrap_or(0) {
-        Ok(new)
+    let details = if new > MAX_VERSION {
+        "store version overflow"
+    } else if new > expected.unwrap_or(0) {
+        return Ok(new);
     } else {
-        Err(Error::InvalidResponse {
-            status: 200,
-            details: "store returned no new version: versioned writes are required".to_string(),
-        })
-    }
+        "store returned no new version: versioned writes are required"
+    };
+    Err(Error::InvalidResponse {
+        status: 200,
+        details: details.to_string(),
+    })
 }

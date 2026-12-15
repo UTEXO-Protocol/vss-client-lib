@@ -10,9 +10,8 @@ else()
   set(VSS_CLIENT_LIB "${CMAKE_CURRENT_LIST_DIR}/../../target/release/libvss_client.a")
 endif()
 
-add_bare_module(vss_bare)
+add_bare_module(vss_bare SOURCES binding.c)
 
-target_sources(${vss_bare} PRIVATE binding.c)
 target_include_directories(${vss_bare} PRIVATE ../native/include)
 target_link_libraries(${vss_bare} PRIVATE ${VSS_CLIENT_LIB})
 
