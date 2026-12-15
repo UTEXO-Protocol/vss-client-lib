@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use futures_executor::block_on;
 use prost::Message;
-use rgb_lib_vss::proto::*;
-use rgb_lib_vss::*;
+use vss_client_lib::proto::*;
+use vss_client_lib::*;
 
 const NOW: u64 = 1_700_000_000;
 
@@ -340,7 +340,7 @@ fn list_pages_and_limits() {
     rec.reply(200, page(MAX_LIST_KEYS, "t"))
         .reply(200, page(1, ""));
     let e = block_on(s.list("backup")).unwrap_err();
-    assert_eq!(e.to_string(), "backup store list has too many keys");
+    assert_eq!(e.to_string(), "store list has too many keys");
 
     rec.reply(200, vec![0x0a, 0x05]);
     assert!(matches!(
@@ -352,7 +352,7 @@ fn list_pages_and_limits() {
         rec.reply(200, page(0, "t"));
     }
     let e = block_on(s.list("backup")).unwrap_err();
-    assert_eq!(e.to_string(), "backup store list has too many pages");
+    assert_eq!(e.to_string(), "store list has too many pages");
 }
 
 #[test]

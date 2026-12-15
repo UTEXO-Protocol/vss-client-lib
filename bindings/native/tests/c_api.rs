@@ -1,5 +1,5 @@
 //! The C API. The smoke test needs the tests/server stack:
-//! `cargo test -p rgb-vss-native -- --ignored`.
+//! `cargo test -p vss-client-native -- --ignored`.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::io::{Read, Write};
@@ -9,19 +9,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use prost::Message;
-use rgb_lib_vss::proto::{ErrorCode, ErrorResponse, GetObjectResponse, KeyValue};
-use rgb_lib_vss::{MAX_VERSION, SecretKey, blob_id, seal};
-use rgb_vss::*;
+use vss_client::*;
+use vss_client_lib::backup::{blob_id, seal};
+use vss_client_lib::proto::{ErrorCode, ErrorResponse, GetObjectResponse, KeyValue};
+use vss_client_lib::{MAX_VERSION, SecretKey};
 
-fn slice(b: &[u8]) -> RvssSlice {
-    RvssSlice {
+fn slice(b: &[u8]) -> VssSlice {
+    VssSlice {
         ptr: b.as_ptr(),
         len: b.len(),
     }
 }
 
-fn config<'a>(url: &'a str, key: &'a [u8]) -> RvssConfig {
-    RvssConfig {
+fn config<'a>(url: &'a str, key: &'a [u8]) -> VssConfig {
+    VssConfig {
         server_url: slice(url.as_bytes()),
         store_id: slice(b"store"),
         signing_key: slice(key),
@@ -56,41 +57,41 @@ static ALLOC: Watch = Watch;
 fn free_clears_data() {
     let key = [1u8; 32];
     let c = config("http://127.0.0.1:1/vss", &key);
-    let r = unsafe { rvss_target(&c) };
-    let d = unsafe { rvss_data(r) };
+    let r = unsafe { vss_target(&c) };
+    let d = unsafe { vss_data(r) };
     assert_eq!(d.len, 64);
     WATCHED.store(d.ptr as usize, Ordering::SeqCst);
-    unsafe { rvss_free(r) };
+    unsafe { vss_free(r) };
     assert_eq!(WATCHED.load(Ordering::SeqCst), 0);
     assert!(FREED_ZERO.load(Ordering::SeqCst));
 }
 
 // Each call below passes a live config, live slices and replies of this library.
 
-fn take(r: *mut RvssReply) -> (i32, i64, Vec<u8>) {
+fn take(r: *mut VssReply) -> (i32, i64, Vec<u8>) {
     let out = unsafe {
-        let d = rvss_data(r);
+        let d = vss_data(r);
         let data = std::slice::from_raw_parts(d.ptr, d.len).to_vec();
-        (rvss_code(r), rvss_version(r), data)
+        (vss_code(r), vss_version(r), data)
     };
-    unsafe { rvss_free(r) };
+    unsafe { vss_free(r) };
     out
 }
 
-fn target(c: *const RvssConfig) -> (i32, i64, Vec<u8>) {
-    take(unsafe { rvss_target(c) })
+fn target(c: *const VssConfig) -> (i32, i64, Vec<u8>) {
+    take(unsafe { vss_target(c) })
 }
 
-fn read(c: *const RvssConfig, out: RvssSlice) -> (i32, i64, Vec<u8>) {
-    take(unsafe { rvss_read(c, out) })
+fn read(c: *const VssConfig, out: VssSlice) -> (i32, i64, Vec<u8>) {
+    take(unsafe { vss_read(c, out) })
 }
 
-fn prepare(c: &RvssConfig, known: i64, attempts: &[u8], path: RvssSlice) -> *mut RvssReply {
-    unsafe { rvss_prepare(c, known, slice(attempts), path) }
+fn prepare(c: &VssConfig, known: i64, attempts: &[u8], path: VssSlice) -> *mut VssReply {
+    unsafe { vss_prepare(c, known, slice(attempts), path) }
 }
 
-fn commit(r: *mut RvssReply) -> (i32, i64, Vec<u8>) {
-    take(unsafe { rvss_commit(r) })
+fn commit(r: *mut VssReply) -> (i32, i64, Vec<u8>) {
+    take(unsafe { vss_commit(r) })
 }
 
 /// Answer every request with `status` and `body`. Count the requests.
@@ -158,11 +159,11 @@ fn refused_inputs_return_6() {
     assert_eq!((over.0, over.1, over.2.len()), (6, 0, 0));
     let missing = slice(b"/nonexistent/archive");
     assert_eq!(take(prepare(&c, 0, &[], missing)).0, 6);
-    let null = |len| RvssSlice {
+    let null = |len| VssSlice {
         ptr: ptr::null(),
         len,
     };
-    let attempts = take(unsafe { rvss_prepare(&c, 0, null(4), slice(path.as_bytes())) });
+    let attempts = take(unsafe { vss_prepare(&c, 0, null(4), slice(path.as_bytes())) });
     assert_eq!(attempts.0, 6);
     // The label of RN's derived row is the key in its captured state file.
     let key = hex::decode("e3b51053c130876d0672c8536fb9b9af4243c7af00c70317883322e56cb7ed59");
@@ -179,7 +180,7 @@ fn refused_inputs_return_6() {
 fn null_config_slice_sends_nothing() {
     let (url, requests) = serve(409, refusal(ErrorCode::NoSuchKeyException));
     let key = [5u8; 32];
-    let null = RvssSlice {
+    let null = VssSlice {
         ptr: ptr::null(),
         len: 0,
     };
@@ -268,8 +269,8 @@ fn second_commit_returns_6_and_sends_nothing() {
     let key = [5u8; 32];
     let path = archive("commit", 100);
     let prepared = prepare(&config(&url, &key), 0, &[], slice(path.as_bytes()));
-    assert_eq!(unsafe { rvss_code(prepared) }, 0);
-    assert_eq!(unsafe { rvss_data(prepared) }.len, 32);
+    assert_eq!(unsafe { vss_code(prepared) }, 0);
+    assert_eq!(unsafe { vss_data(prepared) }.len, 32);
     let (code, _, message) = commit(prepared);
     assert_eq!(code, 4);
     let message = String::from_utf8(message).unwrap();
@@ -277,7 +278,7 @@ fn second_commit_returns_6_and_sends_nothing() {
     assert_eq!(accepted.load(Ordering::SeqCst), 1);
     assert_eq!(commit(prepared).0, 6);
     assert_eq!(accepted.load(Ordering::SeqCst), 1);
-    unsafe { rvss_free(prepared) };
+    unsafe { vss_free(prepared) };
 }
 
 #[test]
@@ -290,9 +291,9 @@ fn smoke_backs_up_and_reads_1_mib() {
     let path = archive("smoke", 1024 * 1024);
     assert_eq!(read(&c, slice(b"")).0, 1);
     let prepared = prepare(&c, 0, &[], slice(path.as_bytes()));
-    assert_eq!(unsafe { rvss_code(prepared) }, 0);
+    assert_eq!(unsafe { vss_code(prepared) }, 0);
     assert_eq!(commit(prepared).0, 0);
-    unsafe { rvss_free(prepared) };
+    unsafe { vss_free(prepared) };
     let out = format!("{}/smoke.out", env!("CARGO_TARGET_TMPDIR"));
     let (code, version, _) = read(&c, slice(out.as_bytes()));
     assert_eq!((code, version), (0, 1));

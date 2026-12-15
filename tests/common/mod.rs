@@ -1,5 +1,6 @@
 use futures_executor::block_on;
-use rgb_lib_vss::*;
+use vss_client_lib::backup::*;
+use vss_client_lib::*;
 
 /// One upload as a platform runs it: prepare, save, commit, save.
 pub fn upload(b: &Backup, payload: &[u8], state: &mut TargetState) -> Result<i64, Error> {

@@ -6,7 +6,7 @@ use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use rgb_lib_vss::*;
+use vss_client_lib::*;
 
 /// Serve `reply` to each connection and count the connections.
 fn serve(reply: Vec<u8>) -> (String, Arc<AtomicUsize>) {

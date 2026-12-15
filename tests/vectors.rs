@@ -1,10 +1,14 @@
-//! RN's primitive vectors and the target label of RN's tests.
+//! RN's primitive vectors and the target label of RN's tests. The SigsAuth vector runs
+//! without `backup`.
 
-use rgb_lib_vss::{
-    Error, SecretKey, auth_token, open, seal_with, target_label, upload::pubkey_hex,
-};
 use serde_json::Value;
+#[cfg(feature = "backup")]
 use sha2::Digest;
+#[cfg(feature = "backup")]
+use vss_client_lib::Error;
+#[cfg(feature = "backup")]
+use vss_client_lib::backup::{open, pubkey_hex, seal_with, target_label};
+use vss_client_lib::{SecretKey, auth_token};
 
 fn vectors() -> Value {
     serde_json::from_str(include_str!("fixtures/vss-vectors.json")).unwrap()
@@ -17,6 +21,7 @@ fn bytes<const N: usize>(v: &Value) -> [u8; N] {
         .unwrap()
 }
 
+#[cfg(feature = "backup")]
 #[test]
 fn blob_matches_rn_vectors() {
     // The file is RN's vectors file.
@@ -67,6 +72,7 @@ fn auth_token_matches_rn_vector() {
     );
 }
 
+#[cfg(feature = "backup")]
 #[test]
 fn target_label_matches_rn() {
     let key = SecretKey::from_slice(&bytes::<32>(&vectors()["signingKey"])).unwrap();

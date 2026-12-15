@@ -1,6 +1,8 @@
 //! The upload rules through [`VssStore`], on a recording transport that acts as vss-server
 //! and can lose or repeat a request.
 
+#![cfg(feature = "backup")]
+
 mod common;
 
 use std::cell::{Cell, RefCell};
@@ -8,8 +10,9 @@ use std::cell::{Cell, RefCell};
 use common::upload;
 use futures_executor::block_on;
 use prost::Message;
-use rgb_lib_vss::proto::*;
-use rgb_lib_vss::*;
+use vss_client_lib::backup::*;
+use vss_client_lib::proto::*;
+use vss_client_lib::*;
 
 const FP: &str = "73c5da0a";
 

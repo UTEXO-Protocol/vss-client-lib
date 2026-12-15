@@ -2,7 +2,10 @@
 //! `encodeBackupBlob` over a real rgb-lib archive). `wasm/payload.bin` is the wallet snapshot
 //! inside `wasm/row-value.bin`.
 
-use rgb_lib_vss::{SecretKey, open, seal_with};
+#![cfg(feature = "backup")]
+
+use vss_client_lib::SecretKey;
+use vss_client_lib::backup::{open, seal_with};
 
 const FP: &str = "73c5da0a";
 

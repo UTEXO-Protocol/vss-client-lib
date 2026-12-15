@@ -1,4 +1,4 @@
-name: rgb-lib-vss
+name: vss-client-lib
 
 services:
   vss-postgres:
