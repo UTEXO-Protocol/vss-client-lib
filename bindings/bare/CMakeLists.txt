@@ -4,17 +4,17 @@ find_package(cmake-bare REQUIRED PATHS node_modules/cmake-bare)
 
 project(vss_bare C)
 
-if(DEFINED ENV{RGB_VSS_LIB})
-  set(RGB_VSS_LIB "$ENV{RGB_VSS_LIB}")
+if(DEFINED ENV{VSS_CLIENT_LIB})
+  set(VSS_CLIENT_LIB "$ENV{VSS_CLIENT_LIB}")
 else()
-  set(RGB_VSS_LIB "${CMAKE_CURRENT_LIST_DIR}/../../target/release/librgb_vss.a")
+  set(VSS_CLIENT_LIB "${CMAKE_CURRENT_LIST_DIR}/../../target/release/libvss_client.a")
 endif()
 
 add_bare_module(vss_bare)
 
 target_sources(${vss_bare} PRIVATE binding.c)
 target_include_directories(${vss_bare} PRIVATE ../native/include)
-target_link_libraries(${vss_bare} PRIVATE ${RGB_VSS_LIB})
+target_link_libraries(${vss_bare} PRIVATE ${VSS_CLIENT_LIB})
 
 if(APPLE)
   target_link_libraries(${vss_bare} PRIVATE "-framework Security" "-framework CoreFoundation" "-framework SystemConfiguration")

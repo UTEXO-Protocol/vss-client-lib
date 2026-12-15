@@ -1,4 +1,4 @@
-// Needs the tests/server stack and a release build of rgb_vss.
+// Needs the tests/server stack and a release build of vss_client.
 const assert = require('bare-assert')
 const fs = require('bare-fs')
 const tcp = require('bare-tcp')

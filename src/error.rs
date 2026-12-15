@@ -25,7 +25,7 @@ pub enum Error {
     InvalidBlob,
     /// A blob version that the crate does not know.
     UnsupportedVersion { version: u8 },
-    /// The blob belongs to another wallet.
+    /// The blob carries another fingerprint.
     FingerprintMismatch,
     /// The AEAD refused the blob.
     Decryption,

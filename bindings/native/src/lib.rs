@@ -1,33 +1,33 @@
-//! The C library over rgb-lib-vss. Header: `include/rgb_vss.h`.
+//! The C library over vss-client-lib. Header: `include/vss_client.h`.
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 
 use zeroize::Zeroizing;
 
-use rgb_lib_vss::upload::pubkey_hex;
-use rgb_lib_vss::*;
+use vss_client_lib::backup::*;
+use vss_client_lib::*;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct RvssSlice {
+pub struct VssSlice {
     pub ptr: *const u8,
     pub len: usize,
 }
 
 #[repr(C)]
-pub struct RvssConfig {
-    pub server_url: RvssSlice,
-    pub store_id: RvssSlice,
-    pub signing_key: RvssSlice,
-    pub fingerprint: RvssSlice,
-    pub network: RvssSlice,
+pub struct VssConfig {
+    pub server_url: VssSlice,
+    pub store_id: VssSlice,
+    pub signing_key: VssSlice,
+    pub fingerprint: VssSlice,
+    pub network: VssSlice,
 }
 
 const OK: i32 = 0;
 const NOT_FOUND: i32 = 1;
 const OTHER: i32 = 6;
 
-pub struct RvssReply {
+pub struct VssReply {
     code: i32,
     version: i64,
     /// Cleared on free: it can hold a payload.
@@ -73,21 +73,21 @@ impl Drop for Prepared {
 ///
 /// # Safety
 /// A non-null `s.ptr` points to `s.len` bytes that stay readable and unchanged for `'a`.
-unsafe fn borrow<'a>(s: RvssSlice) -> Option<&'a [u8]> {
+unsafe fn borrow<'a>(s: VssSlice) -> Option<&'a [u8]> {
     // SAFETY: the pointer is not null, and the caller gives `len` readable bytes.
     (!s.ptr.is_null()).then(|| unsafe { std::slice::from_raw_parts(s.ptr, s.len) })
 }
 
 /// # Safety
 /// As [`borrow`].
-unsafe fn text(s: RvssSlice) -> Option<String> {
+unsafe fn text(s: VssSlice) -> Option<String> {
     // SAFETY: the caller keeps the contract of `borrow`.
     Some(std::str::from_utf8(unsafe { borrow(s) }?).ok()?.to_string())
 }
 
 /// # Safety
-/// `c` is null or points to an [`RvssConfig`] whose slices follow [`borrow`].
-unsafe fn owner(c: *const RvssConfig) -> Option<Owner> {
+/// `c` is null or points to an [`VssConfig`] whose slices follow [`borrow`].
+unsafe fn owner(c: *const VssConfig) -> Option<Owner> {
     // SAFETY: the caller gives a valid config and valid slices.
     unsafe {
         let c = c.as_ref()?;
@@ -106,8 +106,8 @@ unsafe fn owner(c: *const RvssConfig) -> Option<Owner> {
     }
 }
 
-fn reply(code: i32, version: i64, data: Vec<u8>) -> RvssReply {
-    RvssReply {
+fn reply(code: i32, version: i64, data: Vec<u8>) -> VssReply {
+    VssReply {
         code,
         version,
         data: Zeroizing::new(data),
@@ -115,7 +115,7 @@ fn reply(code: i32, version: i64, data: Vec<u8>) -> RvssReply {
     }
 }
 
-fn error_reply(e: &Error) -> RvssReply {
+fn error_reply(e: &Error) -> VssReply {
     let code = match e {
         Error::Conflict { .. } => 2,
         Error::Auth { .. } => 3,
@@ -133,7 +133,7 @@ fn error_reply(e: &Error) -> RvssReply {
 }
 
 /// Run `f`; a refused input or a panic gives code 6.
-fn guard(f: impl FnOnce() -> Option<RvssReply>) -> *mut RvssReply {
+fn guard(f: impl FnOnce() -> Option<VssReply>) -> *mut VssReply {
     let r = catch_unwind(AssertUnwindSafe(f)).ok().flatten();
     Box::into_raw(Box::new(r.unwrap_or_else(|| reply(OTHER, 0, vec![]))))
 }
@@ -142,9 +142,9 @@ fn guard(f: impl FnOnce() -> Option<RvssReply>) -> *mut RvssReply {
 ///
 /// # Safety
 /// `c` is null or points to a config. Each non-null slice pointer has `len` readable bytes.
-/// The caller frees the reply once, with [`rvss_free`].
+/// The caller frees the reply once, with [`vss_free`].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rvss_target(c: *const RvssConfig) -> *mut RvssReply {
+pub unsafe extern "C" fn vss_target(c: *const VssConfig) -> *mut VssReply {
     guard(|| {
         // SAFETY: the caller keeps the contract of this call.
         let o = unsafe { owner(c) }?;
@@ -157,14 +157,14 @@ pub unsafe extern "C" fn rvss_target(c: *const RvssConfig) -> *mut RvssReply {
 /// Seal the archive as a new attempt. The reply holds the known version and the new attempts.
 ///
 /// # Safety
-/// As [`rvss_target`].
+/// As [`vss_target`].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rvss_prepare(
-    c: *const RvssConfig,
+pub unsafe extern "C" fn vss_prepare(
+    c: *const VssConfig,
     known: i64,
-    attempts: RvssSlice,
-    archive_path: RvssSlice,
-) -> *mut RvssReply {
+    attempts: VssSlice,
+    archive_path: VssSlice,
+) -> *mut VssReply {
     guard(|| {
         // SAFETY: the caller keeps the contract of this call, here and below.
         let ids = unsafe { borrow(attempts) }?;
@@ -209,7 +209,7 @@ pub unsafe extern "C" fn rvss_prepare(
             .flat_map(|id| hex::decode(id).unwrap())
             .collect();
         prepared.upload = Some(upload);
-        Some(RvssReply {
+        Some(VssReply {
             prepared: Some(prepared),
             ..reply(OK, version, data)
         })
@@ -221,7 +221,7 @@ pub unsafe extern "C" fn rvss_prepare(
 /// # Safety
 /// `prepared` is null or a live reply of this library. No other call uses it at the same time.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rvss_commit(prepared: *mut RvssReply) -> *mut RvssReply {
+pub unsafe extern "C" fn vss_commit(prepared: *mut VssReply) -> *mut VssReply {
     guard(|| {
         // SAFETY: a non-null reply comes from this library and is not freed.
         let r = unsafe { prepared.as_mut() }?;
@@ -236,9 +236,9 @@ pub unsafe extern "C" fn rvss_commit(prepared: *mut RvssReply) -> *mut RvssReply
 /// Read the backup. Write the payload to `out_path` when it is set; else the data holds it.
 ///
 /// # Safety
-/// As [`rvss_target`].
+/// As [`vss_target`].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rvss_read(c: *const RvssConfig, out_path: RvssSlice) -> *mut RvssReply {
+pub unsafe extern "C" fn vss_read(c: *const VssConfig, out_path: VssSlice) -> *mut VssReply {
     guard(|| {
         // SAFETY: the caller keeps the contract of this call.
         let (o, out) = unsafe { (owner(c)?, text(out_path)?) };
@@ -267,7 +267,7 @@ pub unsafe extern "C" fn rvss_read(c: *const RvssConfig, out_path: RvssSlice) ->
 /// # Safety
 /// `r` is null or a live reply of this library.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rvss_code(r: *const RvssReply) -> i32 {
+pub unsafe extern "C" fn vss_code(r: *const VssReply) -> i32 {
     // SAFETY: a non-null reply comes from this library.
     unsafe { r.as_ref() }.map_or(OTHER, |r| r.code)
 }
@@ -275,7 +275,7 @@ pub unsafe extern "C" fn rvss_code(r: *const RvssReply) -> i32 {
 /// # Safety
 /// `r` is null or a live reply of this library.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rvss_version(r: *const RvssReply) -> i64 {
+pub unsafe extern "C" fn vss_version(r: *const VssReply) -> i64 {
     // SAFETY: a non-null reply comes from this library.
     unsafe { r.as_ref() }.map_or(0, |r| r.version)
 }
@@ -283,14 +283,14 @@ pub unsafe extern "C" fn rvss_version(r: *const RvssReply) -> i64 {
 /// # Safety
 /// `r` is null or a live reply of this library. The slice lives as long as `r`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rvss_data(r: *const RvssReply) -> RvssSlice {
+pub unsafe extern "C" fn vss_data(r: *const VssReply) -> VssSlice {
     // SAFETY: a non-null reply comes from this library.
     match unsafe { r.as_ref() } {
-        Some(r) => RvssSlice {
+        Some(r) => VssSlice {
             ptr: r.data.as_ptr(),
             len: r.data.len(),
         },
-        None => RvssSlice {
+        None => VssSlice {
             ptr: ptr::null(),
             len: 0,
         },
@@ -302,7 +302,7 @@ pub unsafe extern "C" fn rvss_data(r: *const RvssReply) -> RvssSlice {
 /// # Safety
 /// `r` is null or a live reply of this library. No call uses it after this one.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rvss_free(r: *mut RvssReply) {
+pub unsafe extern "C" fn vss_free(r: *mut VssReply) {
     if !r.is_null() {
         // SAFETY: `r` comes from Box::into_raw in this library.
         let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(r) })));

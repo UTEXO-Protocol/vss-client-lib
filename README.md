@@ -1,37 +1,73 @@
-# rgb-lib-vss
+# vss-client-lib
 
-One VSS backup client for rgb-lib-wasm, React Native and WDK.
+A Rust client for LDK's Versioned Storage Service (VSS). It runs in the browser (wasm32, `fetch`) and natively (`reqwest`) behind the `HttpTransport` trait. It takes bytes and returns bytes.
 
-The crate holds the backup protocol once: the blob format, SigsAuth, the versioned store, the upload rules and the protobuf messages. It takes bytes and returns bytes. It does not see a mnemonic and does not touch local wallet data. A transport gives it the HTTP call and the clock, so the same code runs on wasm32 with browser `fetch` and natively with `reqwest`.
+The optional `backup` feature adds an encrypted backup layer.
 
-No stored byte and no wire byte changes from the clients it replaces. Backups written by rgb-lib-wasm and by rgb-sdk-rn open with this crate, and its blobs open in rgb-lib-wasm.
-
-Status: first version. Nothing is published yet.
+Status: nothing is published yet.
 
 ## Layout
 
 | Path | Holds |
 |---|---|
-| `src/` | the crate `rgb-lib-vss` |
-| `bindings/native/` | the C library `rgb_vss`, its header `include/rgb_vss.h`, the AAR and XCFramework scripts |
-| `bindings/bare/` | the Bare addon `@utexo/vss-bare`, over the C library |
+| `src/` | the core: `KvStore`, `VssStore`, SigsAuth, the transports and the protobuf messages |
+| `src/backup/` | the backup layer: blob v1 and the upload rules |
+| `bindings/native/` | the C library `vss_client`, its header `include/vss_client.h`, its package `vss-client-native`, the scripts for the AAR `com.utexo:vss-client-lib-android` and the XCFramework `VssClient` |
+| `bindings/bare/` | the Bare addon `@utexo/vss-client-bare`, over the C library |
 | `tests/` | unit, fixture and real-server tests; `tests/server/` runs vss-server with SigsAuth |
 
-## Who calls what
+## Features
 
-| Platform | Path | Transport |
-|---|---|---|
-| rgb-lib-wasm | the crate, by git tag | `FetchTransport` (feature `fetch`) |
-| React Native | the C library, as an AAR and an XCFramework | `NativeTransport` (feature `native`) |
-| WDK on Bare | the C library, through `@utexo/vss-bare` | `NativeTransport` (feature `native`) |
+No feature is on by default.
 
-No feature is on by default. `fetch` never pulls in `reqwest`, and `native` never pulls in `gloo-net`.
+| Feature | Gives |
+|---|---|
+| `fetch` | `FetchTransport`, over the browser `fetch` |
+| `native` | `NativeTransport`, over `reqwest`, and `block_on` |
+| `backup` | the backup layer, `vss_client_lib::backup` |
 
-Each platform keeps five things: where it saves its known version and its attempt ids, its store id and network spelling, its request timeouts, how a restore replaces the local wallet, and what the payload is.
+`fetch` never pulls in `reqwest`, and `native` never pulls in `gloo-net`.
 
-## Blob v1
+## Core
 
+`KvStore` is a versioned key-value store. A version is 1 or more. `read` of an absent key is `None`. A write with no expected version only creates. A write or remove at a version other than the stored one is `Conflict`. A remove with no version accepts an absent key.
+
+`VssStore` implements `KvStore` over a VSS server. It signs each request with SigsAuth (`auth_token`). `with_timeouts` sets the `Timeouts` and `with_list_page_size` sets the list page size. A custom transport implements `HttpTransport`.
+
+Limits:
+
+- A value is at most 256 MiB (`MAX_BLOB_LEN`).
+- `VssStore` stores a key as `namespace/key`. The namespace is not empty and holds no `/`. The key is not empty. `namespace/key`, the `/` included, is at most 1,024 bytes (`MAX_KEY_LEN`). Any other key is `InvalidRequest`, and nothing is sent.
+- A list returns at most 10,000 keys over at most 1,000 pages.
+- A version is at most 2^53 − 1, because consumers read it as a JS number.
+
+```rust,no_run
+use vss_client_lib::{KvStore, NativeTransport, SecretKey, VssStore, block_on};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let secret = SecretKey::from_slice(&[7; 32])?;
+    let store = VssStore::new(
+        "https://vss.example.com/vss".into(),
+        "my-app".into(),
+        secret,
+        NativeTransport::new()?,
+    );
+    let v1 = block_on(store.write("notes", "today", b"hello".to_vec(), None))?;
+    let stored = block_on(store.read("notes", "today"))?; // Some(StoredValue)
+    let v2 = block_on(store.write("notes", "today", b"hello again".to_vec(), Some(v1)))?;
+    block_on(store.remove("notes", "today", Some(v2)))?;
+    let keys = block_on(store.list("notes"))?;
+    Ok(())
+}
 ```
+
+On wasm32, use `FetchTransport` and `await` the futures.
+
+## Backup layer (feature `backup`)
+
+### Blob v1
+
+```text
 0x01 ‖ salt[32] ‖ nonce[19] ‖ ciphertext
 plaintext = u8 len(fingerprint) ‖ fingerprint ‖ payload
 ```
@@ -44,13 +80,13 @@ plaintext = u8 len(fingerprint) ‖ fingerprint ‖ payload
 
 The object key is `backup/wallet/<fingerprint>/<network>`. The caller supplies the network spelling.
 
-## Upload rules
+### Upload rules
 
 A lost response must not put a wallet in conflict with its own backup. So the platform saves the id of each new blob, an *attempt*, before the write.
 
 1. `prepare` reads the object if attempts are recorded. A stored value whose blob id is an attempt is an own write: its version becomes the known version.
 2. `prepare` seals the payload with a fresh salt and adds its id to the attempts (the newest 16 are kept).
-3. The caller saves `upload.state()`. If this save fails, nothing is sent.
+3. The caller saves `upload.state()`. If this save fails, the caller does not call `commit`, so nothing is written. `prepare` may already have read the object.
 4. `commit` writes at the known version, or create-only with no known version. On a conflict it reads once:
    - the same bytes are stored: the request arrived twice, so it is done;
    - an own attempt is stored: one write at that version;
@@ -58,64 +94,117 @@ A lost response must not put a wallet in conflict with its own backup. So the pl
    - anything else: `Conflict`.
 5. The caller saves `{version, attempts: []}`.
 
-The crate never writes at a version it learned from a read, unless the value is an own attempt. Versions stop at 2^53 − 1, because consumers read them as JS numbers.
+The crate never writes at a version it learned from a read, unless the value is an own attempt.
 
 These rules protect a backup from honest stale writers. A holder of the signing key, a live token or the server can still write or delete anything.
 
-## Rust
+Each platform keeps five things: where it saves its known version and its attempt ids, its store id and network spelling, its request timeouts, how a restore replaces the local wallet, and what the payload is.
 
-```rust
-use rgb_lib_vss::{backup_key, block_on, Backup, NativeTransport, TargetState, VssStore};
+```rust,no_run
+use std::fs;
+use std::io::{ErrorKind, Write};
+use std::path::Path;
 
-let store = VssStore::new(url, store_id, secret, NativeTransport::new()?);
-let backup = Backup { store: &store, key: backup_key(fingerprint, network), fingerprint, secret: &secret };
+use vss_client_lib::backup::{Backup, TargetState, backup_key};
+use vss_client_lib::{NativeTransport, SecretKey, VssStore, block_on};
 
-let upload = block_on(backup.prepare(&payload, state))?;
-save(upload.state())?;                    // before the write
-let version = block_on(upload.commit())?;
-save(&TargetState { version: Some(version), attempts: vec![] })?;
+fn load(path: &str) -> Result<TargetState, Box<dyn std::error::Error>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(TargetState::default()),
+        Err(e) => Err(e.into()),
+    }
+}
 
-let restored = block_on(backup.download())?; // Option<(payload, version)>
+fn save(path: &str, state: &TargetState) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = format!("{path}.tmp");
+    let mut file = fs::File::create(&tmp)?;
+    file.write_all(&serde_json::to_vec(state)?)?;
+    file.sync_all()?;
+    fs::rename(&tmp, path)?;
+    let dir = match Path::new(path).parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    fs::File::open(dir)?.sync_all()?;
+    Ok(())
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let secret = SecretKey::from_slice(&[7; 32])?;
+    let store = VssStore::new(
+        "https://vss.example.com/vss".into(),
+        "my-app".into(),
+        secret,
+        NativeTransport::new()?,
+    );
+    let fingerprint = "73c5da0a";
+    let backup = Backup {
+        store: &store,
+        key: backup_key(fingerprint, "regtest"),
+        fingerprint,
+        secret: &secret,
+    };
+    let path = "backup-state.json";
+
+    let upload = block_on(backup.prepare(b"payload", load(path)?))?;
+    save(path, upload.state())?; // If this save fails, `?` stops before `commit` writes anything.
+    let version = block_on(upload.commit())?;
+    save(path, &TargetState { version: Some(version), attempts: vec![] })?;
+
+    let restored = block_on(backup.download())?; // Option<(payload, version)>
+    Ok(())
+}
 ```
 
-On wasm32, use `FetchTransport` and `await` the futures.
+The save before `commit` must survive power loss: a lost attempt id turns a lost response into a false `Conflict`. The sample keeps the state in a file. It writes a temporary file, syncs it, renames it over the state file and syncs the parent directory. A platform keeps the state wherever it can save it that durably before the write. The sample needs `serde_json = "1"` as a direct dependency.
 
-## C library
+## C library and Bare addon
+
+The C library enables `backup`.
 
 ```c
-RvssReply *rvss_target(const RvssConfig *c);
-RvssReply *rvss_prepare(const RvssConfig *c, int64_t known, RvssSlice attempts, RvssSlice archive_path);
-RvssReply *rvss_commit(RvssReply *prepared);
-RvssReply *rvss_read(const RvssConfig *c, RvssSlice out_path);
-int32_t    rvss_code(const RvssReply *r);  // 0 ok, 1 not found, 2 conflict, 3 auth, 4 network, 5 invalid backup, 6 other
-int64_t    rvss_version(const RvssReply *r);
-RvssSlice  rvss_data(const RvssReply *r);
-void       rvss_free(RvssReply *r);
+VssReply *vss_target(const VssConfig *c);
+VssReply *vss_prepare(const VssConfig *c, int64_t known, VssSlice attempts, VssSlice archive_path);
+VssReply *vss_commit(VssReply *prepared);
+VssReply *vss_read(const VssConfig *c, VssSlice out_path);
+int32_t   vss_code(const VssReply *r);  // 0 ok, 1 not found, 2 conflict, 3 auth, 4 network, 5 invalid backup, 6 other
+int64_t   vss_version(const VssReply *r);
+VssSlice  vss_data(const VssReply *r);
+void      vss_free(VssReply *r);
 ```
 
 - The archive moves by path, so it never passes through JavaScript.
 - Call the library from a worker thread. Each call blocks until it is done.
-- Bad input returns 6 and sends nothing. A second `rvss_commit` of one preparation returns 6.
-- `rvss_free` frees any reply and clears secret buffers.
+- Bad input returns 6 and sends nothing. A second `vss_commit` of one preparation returns 6.
+- `vss_free` frees any reply and clears secret buffers.
 
-`@utexo/vss-bare` gives the same calls as promises (`target`, `prepare`, `commit`, `release`, `read`) and runs each one on a worker thread.
+`@utexo/vss-client-bare` gives the same calls as promises (`target`, `prepare`, `commit`, `release`, `read`) and runs each one on a worker thread.
+
+## Current users
+
+| User | Path | Features |
+|---|---|---|
+| rgb-lib-wasm | the crate, by git tag | `fetch`, `backup` |
+| the React Native RGB SDK | the C library, as an AAR and an XCFramework | `native`, `backup` |
+| RGB wallets in WDK, on Bare | the C library, through `@utexo/vss-client-bare` | `native`, `backup` |
 
 ## Test
 
 ```sh
-cargo test --workspace --features rgb-lib-vss/native
+cargo test --workspace --all-features
 cargo check --target wasm32-unknown-unknown --features fetch
 ```
 
 Against a real vss-server:
 
 ```sh
-cargo build -p rgb-vss-native --release
+cargo build -p vss-client-native --release
 (cd bindings/bare && npm ci && npx bare-make generate && npx bare-make build && npx bare-make install)
 docker compose -f tests/server/docker-compose.yml up -d --build --wait
 tests/server/wait.sh
-cargo test --features native --test server -- --ignored
-cargo test -p rgb-vss-native -- --ignored
+cargo test --features native,backup --test server -- --ignored
+cargo test -p vss-client-native -- --ignored
 (cd bindings/bare && mkdir -p smoke && npm test -- smoke)
 docker compose -f tests/server/docker-compose.yml down -v
 ```

@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures_executor::block_on;
-use rgb_lib_vss::*;
+use vss_client_lib::*;
 
 struct Counting;
 static ALLOCATED: AtomicUsize = AtomicUsize::new(0);
@@ -49,6 +49,6 @@ fn empty_entries_page_allocates_little() {
     let err = block_on(store.list("backup")).unwrap_err();
     let used = ALLOCATED.load(Ordering::Relaxed) - before;
     assert!(matches!(err, Error::TooLarge { .. }));
-    assert_eq!(err.to_string(), "backup store list has too many keys");
+    assert_eq!(err.to_string(), "store list has too many keys");
     assert!(used < 64 * 1024, "{used} bytes");
 }

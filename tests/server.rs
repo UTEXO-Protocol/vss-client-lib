@@ -1,11 +1,12 @@
 //! The crate against a real vss-server. Start `tests/server` first, then run
-//! `cargo test --features native --test server -- --ignored`.
-#![cfg(feature = "native")]
+//! `cargo test --features native,backup --test server -- --ignored`.
+#![cfg(all(feature = "native", feature = "backup"))]
 
 mod common;
 
 use common::upload;
-use rgb_lib_vss::*;
+use vss_client_lib::backup::*;
+use vss_client_lib::*;
 
 const FP: &str = "73c5da0a";
 const URL: &str = "http://127.0.0.1:8080/vss";
@@ -127,7 +128,7 @@ fn wasm_row_restores_and_commits() {
     let row: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/wasm/row.json")).unwrap();
     let secret = SecretKey::from_slice(&std::array::from_fn::<u8, 32, _>(|i| i as u8 + 1)).unwrap();
-    assert_eq!(upload::pubkey_hex(&secret), row["pubkey"]);
+    assert_eq!(pubkey_hex(&secret), row["pubkey"]);
     let store_id = row["store_id"].as_str().unwrap();
     let s = VssStore::new(
         URL.into(),
@@ -176,7 +177,7 @@ fn rn_rows_restore_and_commit() {
     for (mode, key, value) in cases {
         let row = &rows[mode];
         let secret = SecretKey::from_slice(&key).unwrap();
-        assert_eq!(upload::pubkey_hex(&secret), row["pubkey"]);
+        assert_eq!(pubkey_hex(&secret), row["pubkey"]);
         let store_id = row["store_id"].as_str().unwrap();
         let full_key = row["key"].as_str().unwrap();
         let s = VssStore::new(
@@ -195,7 +196,7 @@ fn rn_rows_restore_and_commit() {
         assert_eq!(payload, include_bytes!("fixtures/rn/archive.bin"));
         assert_eq!(version, 1);
         // The captured state file names the derived target at the capture URL.
-        let label = target_label(URL, store_id, &upload::pubkey_hex(&secret), full_key);
+        let label = target_label(URL, store_id, &pubkey_hex(&secret), full_key);
         let mut target = match mode {
             "derived" => serde_json::from_value(state["targets"][&label].clone()).unwrap(),
             _ => TargetState {
