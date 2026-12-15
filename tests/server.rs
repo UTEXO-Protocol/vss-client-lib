@@ -4,11 +4,10 @@
 
 mod common;
 
-use common::upload;
+use common::{FP, backup, upload};
 use vss_client_lib::backup::*;
 use vss_client_lib::*;
 
-const FP: &str = "73c5da0a";
 const URL: &str = "http://127.0.0.1:8080/vss";
 
 /// A store with a fresh signing key, so each test has its own partition.
@@ -23,15 +22,6 @@ fn store() -> (VssStore<NativeTransport>, SecretKey) {
         NativeTransport::new().unwrap(),
     );
     (store, secret)
-}
-
-fn backup<'a>(store: &'a dyn KvStore, secret: &'a SecretKey, network: &str) -> Backup<'a> {
-    Backup {
-        store,
-        key: backup_key(FP, network),
-        fingerprint: FP,
-        secret,
-    }
 }
 
 #[test]
