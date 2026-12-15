@@ -3,9 +3,12 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  pull_request:
+    paths: ["bindings/**", ".github/workflows/release.yml"]
 
 env:
   CARGO_TERM_COLOR: always
+  REL: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.0.0' }}
 
 jobs:
   server:
@@ -22,8 +25,8 @@ jobs:
           echo "VSS_SERVER_CONTEXT=./utexo" >> "$GITHUB_ENV"
       - run: docker compose -f tests/server/docker-compose.yml up -d --build --wait
       - run: tests/server/wait.sh
-      - run: cargo test --features native --test server -- --ignored
-      - run: cargo test -p rgb-vss-native -- --ignored
+      - run: cargo test --features native,backup --test server -- --ignored
+      - run: cargo test -p vss-client-native -- --ignored
 
   aar:
     runs-on: ubuntu-latest
@@ -41,7 +44,7 @@ jobs:
         with:
           ndk-version: r27c
       - run: cargo install cargo-ndk --locked
-      - run: bindings/native/scripts/build-aar.sh "${GITHUB_REF_NAME#v}"
+      - run: bindings/native/scripts/build-aar.sh "${REL#v}"
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
       - uses: actions/upload-artifact@v4
@@ -49,67 +52,12 @@ jobs:
           name: aar
           path: dist/
 
-  xcframework:
+  # All Apple work shares one macOS runner: GitHub's macOS runners are scarce, and one job waits once.
+  apple:
     runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
-      - run: bindings/native/scripts/build-xcframework.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: xcframework
-          path: dist/
-
-  bare:
-    strategy:
-      matrix:
-        include:
-          - { os: macos-latest, platform: darwin, arch: arm64, target: aarch64-apple-darwin }
-          - { os: macos-latest, platform: ios, arch: arm64, target: aarch64-apple-ios }
-          - { os: macos-latest, platform: ios, arch: arm64, simulator: true, target: aarch64-apple-ios-sim }
-          - { os: ubuntu-latest, platform: android, arch: arm64, target: aarch64-linux-android }
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - if: matrix.platform == 'android'
-        uses: nttld/setup-ndk@v1
-        id: ndk
-        with:
-          ndk-version: r27c
-      - if: matrix.platform == 'android'
-        run: |
-          cargo install cargo-ndk --locked
-          cargo ndk -t arm64-v8a build -p rgb-vss-native --release
-        env:
-          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
-      - if: matrix.platform != 'android'
-        run: cargo build -p rgb-vss-native --release --target ${{ matrix.target }}
-      - working-directory: bindings/bare
-        env:
-          RGB_VSS_LIB: ${{ github.workspace }}/target/${{ matrix.target }}/release/librgb_vss.a
-          ANDROID_NDK_LATEST_HOME: ${{ steps.ndk.outputs.ndk-path }}
-        run: |
-          npm ci
-          npx bare-make generate --platform ${{ matrix.platform }} --arch ${{ matrix.arch }} ${{ matrix.simulator && '--simulator' || '' }}
-          npx bare-make build
-          npx bare-make install
-      - uses: actions/upload-artifact@v4
-        with:
-          name: bare-${{ matrix.platform }}-${{ matrix.arch }}${{ matrix.simulator && '-simulator' || '' }}
-          path: bindings/bare/prebuilds/
-
-  bare-smoke:
-    needs: bare
-    runs-on: macos-latest
+    timeout-minutes: 90
     env:
+      IPHONEOS_DEPLOYMENT_TARGET: "13.0"
       VSS_PSQL_ADDRESS: 127.0.0.1:5432
       VSS_PSQL_USERNAME: postgres
       VSS_PSQL_PASSWORD: postgres
@@ -119,16 +67,80 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: tests/server/start-macos.sh
-      - uses: actions/download-artifact@v4
+      - run: bindings/native/scripts/build-xcframework.sh
+      - uses: actions/upload-artifact@v4
         with:
-          name: bare-darwin-arm64
+          name: xcframework
+          path: dist/
+      - name: Bare prebuilds
+        working-directory: bindings/bare
+        run: |
+          npm ci
+          for t in "darwin aarch64-apple-darwin" "ios aarch64-apple-ios" "ios aarch64-apple-ios-sim --simulator"; do
+            set -- $t
+            cargo build -p vss-client-native --release --target "$2"
+            rm -rf build
+            VSS_CLIENT_LIB="$GITHUB_WORKSPACE/target/$2/release/libvss_client.a" npx bare-make generate --platform "$1" --arch arm64 ${3:-}
+            npx bare-make build
+            npx bare-make install
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bare-apple
           path: bindings/bare/prebuilds/
+      - name: Bare smoke
+        working-directory: bindings/bare
+        run: mkdir -p smoke && npm test -- smoke
+      # Swift loads the packaged XCFramework on a simulator, which shares the host network.
+      - name: Swift smoke
+        run: |
+          unzip -q dist/VssClient.xcframework.zip -d dist
+          F="$PWD/dist/VssClient.xcframework/ios-arm64_x86_64-simulator"
+          xcrun -sdk iphonesimulator swiftc -target arm64-apple-ios13.0-simulator -F "$F" -framework VssClient \
+            -Xlinker -rpath -Xlinker "$F" bindings/native/smoke/ios/smoke.swift -o dist/smoke
+          udid=$(xcrun simctl list devices available | grep -m1 'iPhone' | grep -oE '[0-9A-F-]{36}')
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl spawn "$udid" "$PWD/dist/smoke" "$PWD/dist" | tee dist/smoke.log
+          grep -q "swift smoke ok" dist/smoke.log
+
+  bare-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r27c
+      - run: |
+          cargo install cargo-ndk --locked
+          cargo ndk -t arm64-v8a build -p vss-client-native --release
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
       - working-directory: bindings/bare
-        run: npm ci && mkdir -p smoke && npm test -- smoke
+        env:
+          VSS_CLIENT_LIB: ${{ github.workspace }}/target/aarch64-linux-android/release/libvss_client.a
+          ANDROID_NDK_LATEST_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          npm ci
+          npx bare-make generate --platform android --arch arm64
+          npx bare-make build
+          npx bare-make install
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bare-android-arm64
+          path: bindings/bare/prebuilds/
 
   # JNA loads the packaged AAR on an emulator. The host is 10.0.2.2 there.
   aar-smoke:
@@ -158,39 +170,11 @@ jobs:
         with:
           api-level: 30
           arch: x86_64
-          script: gradle -p bindings/native/smoke/android connectedDebugAndroidTest -Paar="$PWD/dist/rgb-lib-vss-android-${GITHUB_REF_NAME#v}.aar"
-
-  # Swift loads the packaged XCFramework on a simulator, which shares the host network.
-  xcframework-smoke:
-    needs: xcframework
-    runs-on: macos-latest
-    env:
-      VSS_PSQL_ADDRESS: 127.0.0.1:5432
-      VSS_PSQL_USERNAME: postgres
-      VSS_PSQL_PASSWORD: postgres
-      VSS_PSQL_DEFAULT_DB: postgres
-      VSS_PSQL_VSS_DB: vss
-      VSS_BIND_ADDRESS: 127.0.0.1:8080
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - run: tests/server/start-macos.sh
-      - uses: actions/download-artifact@v4
-        with:
-          name: xcframework
-          path: dist/
-      - run: |
-          unzip -q dist/RgbVss.xcframework.zip -d dist
-          F="$PWD/dist/RgbVss.xcframework/ios-arm64_x86_64-simulator"
-          xcrun -sdk iphonesimulator swiftc -target arm64-apple-ios13.0-simulator -F "$F" -framework RgbVss \
-            -Xlinker -rpath -Xlinker "$F" bindings/native/smoke/ios/smoke.swift -o dist/smoke
-          udid=$(xcrun simctl list devices available | grep -m1 'iPhone' | grep -oE '[0-9A-F-]{36}')
-          xcrun simctl bootstatus "$udid" -b
-          xcrun simctl spawn "$udid" "$PWD/dist/smoke" "$PWD/dist" | tee dist/smoke.log
-          grep -q "swift smoke ok" dist/smoke.log
+          script: gradle -p bindings/native/smoke/android connectedDebugAndroidTest -Paar="$PWD/dist/vss-client-lib-android-${REL#v}.aar"
 
   publish:
-    needs: [server, aar, aar-smoke, xcframework, xcframework-smoke, bare, bare-smoke]
+    if: github.ref_type == 'tag'
+    needs: [server, aar, aar-smoke, apple, bare-android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -206,7 +190,7 @@ jobs:
       - name: GitHub release with the XCFramework
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/RgbVss.xcframework.zip dist/RgbVss.xcframework.zip.sha256 --notes-file dist/RgbVss.xcframework.zip.sha256
+        run: gh release create "$GITHUB_REF_NAME" dist/VssClient.xcframework.zip dist/VssClient.xcframework.zip.sha256 --notes-file dist/VssClient.xcframework.zip.sha256
       - name: Maven Central
         env:
           CENTRAL_USER: ${{ secrets.CENTRAL_USER }}
@@ -215,9 +199,9 @@ jobs:
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
           v="${GITHUB_REF_NAME#v}"
-          d=bundle/com/utexo/rgb-lib-vss-android/$v
+          d=bundle/com/utexo/vss-client-lib-android/$v
           mkdir -p "$d"
-          cp dist/rgb-lib-vss-android-$v.aar dist/rgb-lib-vss-android-$v.pom dist/rgb-lib-vss-android-$v-*.jar "$d/"
+          cp dist/vss-client-lib-android-$v.aar dist/vss-client-lib-android-$v.pom dist/vss-client-lib-android-$v-*.jar "$d/"
           echo "$GPG_KEY" | gpg --batch --import
           for f in "$d"/*; do
             gpg --batch --pinentry-mode loopback --passphrase "$GPG_PASSPHRASE" -ab "$f"
