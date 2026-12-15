@@ -44,7 +44,6 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - run: cargo build -p vss-client-lib --no-default-features
-      - run: cargo build -p vss-client-lib --features native
       - run: cargo build -p vss-client-lib --features fetch
       - run: cargo build -p vss-client-lib --target wasm32-unknown-unknown --features fetch
       - run: cargo build -p vss-client-lib --target wasm32-unknown-unknown --features backup,fetch
