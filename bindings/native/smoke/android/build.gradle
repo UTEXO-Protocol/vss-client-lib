@@ -1,0 +1,19 @@
+// Loads the packaged AAR through JNA: gradle connectedDebugAndroidTest -Paar=<file>
+plugins { id 'com.android.application' version '8.7.3' }
+
+android {
+    namespace 'com.utexo.vss.smoke'
+    compileSdk 34
+    defaultConfig {
+        minSdk 26
+        targetSdk 34
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+    }
+}
+
+dependencies {
+    implementation files(providers.gradleProperty('aar').get())
+    implementation 'net.java.dev.jna:jna:5.14.0@aar'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+}

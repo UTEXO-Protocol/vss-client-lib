@@ -1,0 +1,14 @@
+{
+  "derived": {
+    "pubkey": "02b914692bcb0361eae7798c07643cd392d62ac515b656287173837fbfcc453a90",
+    "store_id": "wallet_73c5da0a_regtest_taproot_rn",
+    "key": "backup/wallet/73c5da0a/regtest",
+    "version": 1
+  },
+  "explicit": {
+    "pubkey": "02207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb82",
+    "store_id": "rn-explicit-store",
+    "key": "backup/wallet/73c5da0a/regtest",
+    "version": 1
+  }
+}

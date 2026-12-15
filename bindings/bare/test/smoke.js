@@ -1,0 +1,194 @@
+// Needs the tests/server stack and a release build of rgb_vss.
+const assert = require('bare-assert')
+const fs = require('bare-fs')
+const tcp = require('bare-tcp')
+const structuredClone = require('bare-structured-clone')
+const vss = require('..')
+
+const url = 'http://127.0.0.1:8080/vss'
+const key = new Uint8Array(32)
+key[0] = 9
+key.set(Array.from(String(Date.now()), Number), 1)
+const config = { serverUrl: url, storeId: 'bare', signingKey: key, fingerprint: '73c5da0a', network: 'regtest' }
+const dir = Bare.argv[2] || '.'
+const archive = dir + '/smoke.archive'
+const out = dir + '/smoke.out'
+
+async function slowServer () {
+  const server = tcp.createServer((socket) => {
+    socket.once('data', () => setTimeout(() => {
+      socket.write('HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+      socket.end()
+    }, 300))
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return server
+}
+
+async function slowProxy () {
+  const server = tcp.createServer((socket) => setTimeout(() => {
+    const upstream = tcp.createConnection(8080, '127.0.0.1')
+    socket.on('error', () => {})
+    upstream.on('error', () => {})
+    socket.pipe(upstream).pipe(socket)
+  }, 300))
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return server
+}
+
+// The event loop keeps running until the call settles.
+async function ticking (name, call) {
+  let ticks = 0
+  const timer = setInterval(() => ticks++, 10)
+  const value = await call()
+  clearInterval(timer)
+  assert.ok(ticks > 0, name)
+  return value
+}
+
+// The test runs with one worker thread, so a call queued behind a slow read settles after it.
+async function behind (slow, call) {
+  const order = []
+  const delayed = vss.read(slow, '').then(() => order.push('read'))
+  const value = await call()
+  order.push('call')
+  await delayed
+  assert.deepStrictEqual(order, ['read', 'call'])
+  return value
+}
+
+async function offLoop () {
+  const server = await slowServer()
+  const slow = { ...config, serverUrl: `http://127.0.0.1:${server.address().port}/vss` }
+  const small = dir + '/small.archive'
+  fs.writeFileSync(small, new Uint8Array(10))
+  assert.equal((await ticking('target', () => behind(slow, () => vss.target(config)))).length, 64)
+  let p = await vss.prepare(slow, 0, new Uint8Array(0), small)
+  await ticking('commit', () => vss.commit(p.handle))
+  await ticking('read', () => vss.read(slow, ''))
+  p = await vss.prepare(slow, 0, new Uint8Array(0), small)
+  await ticking('release', () => behind(slow, () => vss.release(p.handle)))
+  assert.equal((await vss.commit(p.handle)).code, 6)
+  server.close()
+  // A large read: the worker writes and frees the payload.
+  const proxy = await slowProxy()
+  const large = { ...config, storeId: 'bare-large' }
+  const payload = new Uint8Array(16 * 1024 * 1024).map((_, i) => (i * 31) % 251)
+  fs.writeFileSync(dir + '/large.archive', payload)
+  p = await vss.prepare(large, 0, new Uint8Array(0), dir + '/large.archive')
+  assert.equal((await vss.commit(p.handle)).code, 0)
+  const r = await ticking('large read', () =>
+    vss.read({ ...large, serverUrl: `http://127.0.0.1:${proxy.address().port}/vss` }, dir + '/large.out'))
+  assert.deepStrictEqual([r.code, r.version, r.data.length], [0, 1, 0])
+  assert.ok(fs.readFileSync(dir + '/large.out').equals(payload))
+  fs.unlinkSync(dir + '/large.archive')
+  fs.unlinkSync(dir + '/large.out')
+  proxy.close()
+}
+
+function varint (n) {
+  const out = []
+  for (n = BigInt(n); n > 127n; n >>= 7n) out.push(Number(n & 127n) | 128)
+  return [...out, Number(n)]
+}
+const field = (tag, bytes) => [tag, ...varint(bytes.length), ...bytes]
+
+// A getObject reply at a version that a JS number cannot hold. The fixture blob opens.
+async function inexactVersion () {
+  const blob = fs.readFileSync(__dirname + '/../../../tests/fixtures/wasm/blob.bin')
+  const name = Array.from('backup/wallet/73c5da0a/Regtest', (c) => c.charCodeAt(0))
+  const kv = [...field(0x0a, name), 0x10, ...varint(9007199254740993n), ...field(0x1a, Array.from(blob))]
+  const body = new Uint8Array(field(0x12, kv))
+  const server = tcp.createServer((socket) => {
+    socket.once('data', () => {
+      socket.write(`HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n`)
+      socket.end(body)
+    })
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  // Another file beside the output stays.
+  const out = dir + '/inexact/out'
+  fs.mkdirSync(dir + '/inexact', { recursive: true })
+  fs.writeFileSync(out + '.part', 'other')
+  const r = await vss.read({
+    serverUrl: `http://127.0.0.1:${server.address().port}/vss`,
+    storeId: 's',
+    signingKey: new Uint8Array(32).map((_, i) => i + 1),
+    fingerprint: '73c5da0a',
+    network: 'Regtest'
+  }, out)
+  server.close()
+  assert.deepStrictEqual([r.code, r.version], [6, 0])
+  assert.deepStrictEqual(fs.readdirSync(dir + '/inexact'), ['out.part'])
+}
+
+async function main () {
+  const payload = new Uint8Array(1024 * 1024).map((_, i) => (i * 31) % 256)
+  fs.writeFileSync(archive, payload)
+  await offLoop()
+  // A signing key is a Uint8Array of 32 bytes. 16 or 32 elements of 2 bytes are not one.
+  for (const signingKey of [key.subarray(0, 31), new Uint16Array(32).fill(0x0909), 'k'.repeat(32)]) {
+    assert.equal(await vss.target({ ...config, signingKey }), null)
+  }
+  // Attempts are a Uint8Array. A version is an exact integer.
+  assert.equal((await vss.prepare(config, 0, new Uint16Array(32), archive)).code, 6)
+  for (const known of [1.5, NaN, -1, 2 ** 53, '1']) {
+    const bad = await vss.prepare(config, known, new Uint8Array(0), archive)
+    assert.deepStrictEqual([bad.code, bad.handle], [6, undefined], String(known))
+  }
+  await inexactVersion()
+
+  // A 1 MiB archive backs up and reads back byte for byte.
+  let p = await vss.prepare(config, 0, new Uint8Array(0), archive)
+  assert.equal(p.code, 0)
+  assert.equal(p.data.length, 32)
+  // A foreign object or a copy of the handle is not the handle.
+  for (const other of [{}, null, Object.create(p.handle), structuredClone(p.handle)]) {
+    assert.equal((await vss.commit(other)).code, 6)
+    await vss.release(other)
+  }
+  assert.equal((await vss.commit(p.handle)).code, 0)
+  assert.equal((await vss.commit(p.handle)).code, 6)
+  await vss.release(p.handle)
+  // The saved attempt ids recover the committed version.
+  const again = await vss.prepare(config, 0, p.data, archive)
+  assert.deepStrictEqual([again.code, again.version], [0, 1])
+  await vss.release(again.handle)
+  const r = await vss.read(config, out)
+  assert.deepStrictEqual([r.code, r.version], [0, 1])
+  assert.ok(fs.readFileSync(out).equals(payload))
+  // An outPath with a NUL is refused, and nothing is created.
+  const names = dir + '/names'
+  fs.mkdirSync(names, { recursive: true })
+  assert.equal((await vss.read(config, names + '/a\0b')).code, 6)
+  assert.deepStrictEqual(fs.readdirSync(names), [])
+  // An output with a basename of 255 bytes is written, and only that file stays.
+  const long = 'a'.repeat(255)
+  assert.equal((await vss.read(config, names + '/' + long)).code, 0)
+  assert.deepStrictEqual(fs.readdirSync(names), [long])
+  // A failed rename gives 6, keeps the directory at the output and leaves no temporary file.
+  fs.mkdirSync(names + '/dir')
+  fs.writeFileSync(names + '/dir/keep', 'k')
+  const failed = await vss.read(config, names + '/dir')
+  assert.deepStrictEqual([failed.code, failed.version], [6, 0])
+  assert.deepStrictEqual(fs.readdirSync(names).sort(), [long, 'dir'].sort())
+  assert.deepStrictEqual(fs.readdirSync(names + '/dir'), ['keep'])
+
+  // Release during a commit: the commit gives its real code, a later commit gives 6.
+  p = await vss.prepare(config, 1, new Uint8Array(0), archive)
+  const pending = vss.commit(p.handle)
+  await vss.release(p.handle)
+  assert.equal((await pending).code, 0)
+  assert.equal((await vss.commit(p.handle)).code, 6)
+
+  // Two commits queued at once: one write is sent.
+  p = await vss.prepare(config, 2, new Uint8Array(0), archive)
+  const [a, b] = await Promise.all([vss.commit(p.handle), vss.commit(p.handle)])
+  assert.deepStrictEqual([a.code, a.version, b.code], [0, 3, 6])
+  await vss.release(p.handle)
+  const last = await vss.read(config, '')
+  assert.equal(last.version, 3)
+  console.log('bare smoke ok')
+}
+
+main()
