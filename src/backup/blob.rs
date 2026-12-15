@@ -146,15 +146,14 @@ mod tests {
         for len in [0, 1, 230, 231, 232, 478, 1000] {
             let payload: Vec<u8> = (0..len).map(|i| i as u8).collect();
             let sealed = seal(&payload, FP, &key(1)).unwrap();
-            assert_eq!(blob_id(&sealed.bytes), Some(sealed.id.clone()));
+            assert_eq!(blob_id(&sealed.bytes), Some(sealed.id));
             assert_eq!(open(&sealed.bytes, FP, &key(1)).unwrap(), payload);
         }
     }
 
     #[test]
     fn fail_closed() {
-        let payload = vec![7u8; 600];
-        let blob = seal(&payload, FP, &key(1)).unwrap().bytes;
+        let blob = seal(&[7u8; 600], FP, &key(1)).unwrap().bytes;
         assert!(matches!(open(&blob, FP, &key(2)), Err(Error::Decryption)));
         assert!(matches!(
             open(&blob, "00000000", &key(1)),
@@ -181,6 +180,10 @@ mod tests {
         // a cut that drops the final block
         let dropped = &blob[..HEADER_LEN + 2 * BLOCK_SEALED + 1];
         assert!(open(dropped, FP, &key(1)).is_err());
+        assert!(matches!(
+            open(&blob[..HEADER_LEN - 1], FP, &key(1)),
+            Err(Error::InvalidBlob)
+        ));
         let mut version = blob.clone();
         version[0] = 2;
         assert!(matches!(
@@ -188,10 +191,6 @@ mod tests {
             Err(Error::UnsupportedVersion { version: 2 })
         ));
         assert_eq!(blob_id(&version), None);
-        assert!(matches!(
-            open(&blob[..HEADER_LEN - 1], FP, &key(1)),
-            Err(Error::InvalidBlob)
-        ));
         let over = vec![1u8; MAX_BLOB_LEN + 1];
         assert!(matches!(open(&over, FP, &key(1)), Err(Error::InvalidBlob)));
     }

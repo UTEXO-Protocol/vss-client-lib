@@ -14,7 +14,6 @@ use vss_client_lib::backup::*;
 use vss_client_lib::proto::*;
 use vss_client_lib::*;
 
-#[derive(Clone, Copy)]
 enum Fault {
     /// The write is applied and its response is lost.
     DropResponse,
@@ -36,13 +35,11 @@ fn answer(status: u16, body: Vec<u8>) -> HttpResponse {
 }
 
 fn refuse(code: ErrorCode) -> HttpResponse {
-    let error_code = code as i32;
-    let message = "refused".to_string();
     answer(
         409,
         ErrorResponse {
-            error_code,
-            message,
+            error_code: code as i32,
+            message: "refused".into(),
         }
         .encode_to_vec(),
     )
@@ -95,16 +92,11 @@ impl HttpTransport for &Server {
             let put = PutObjectRequest::decode(&request.body[..]).unwrap();
             let item = &put.transaction_items[0];
             self.writes.set(self.writes.get() + 1);
+            let first = self.put(item);
             match self.fault.take() {
-                None => Ok(self.put(item)),
-                Some(Fault::DropResponse) => {
-                    self.put(item);
-                    Err(lost())
-                }
-                Some(Fault::Duplicate) => {
-                    self.put(item);
-                    Ok(self.put(item))
-                }
+                None => Ok(first),
+                Some(Fault::DropResponse) => Err(lost()),
+                Some(Fault::Duplicate) => Ok(self.put(item)),
             }
         })
     }
@@ -141,12 +133,14 @@ fn setup(server: &Server) -> (TargetState, Backup<'_>) {
 fn dropped_response_then_next_upload() {
     let mem = Server::default();
     let (mut state, b) = setup(&mem);
+    // A crash after the commit and before the final save leaves this same state and stored value.
     mem.fault.set(Some(Fault::DropResponse));
     assert!(matches!(
         upload(&b, b"p2", &mut state),
         Err(Error::Network { .. })
     ));
     assert_eq!(state.attempts.len(), 1);
+    assert_eq!(state.version, Some(1));
     // Retries while offline keep the state.
     mem.offline.set(true);
     let kept = state.clone();
@@ -179,7 +173,7 @@ fn late_earlier_attempt_is_overwritten() {
     let mem = Server::default();
     let (mut state, b) = setup(&mem);
     // Attempt A is saved and its write is held back.
-    let a = block_on(b.prepare(b"a", state.clone())).unwrap();
+    let a = block_on(b.prepare(b"a", state)).unwrap();
     state = a.state().clone();
     // Attempt B is saved, then A arrives.
     let up = block_on(b.prepare(b"b", state)).unwrap();
@@ -205,18 +199,6 @@ fn late_attempt_at_max_version_sends_nothing() {
         Err(Error::InvalidRequest { .. })
     ));
     assert_eq!(mem.writes.get(), writes + 1);
-}
-
-#[test]
-fn death_before_final_save() {
-    let mem = Server::default();
-    let (mut state, b) = setup(&mem);
-    let up = block_on(b.prepare(b"p2", state.clone())).unwrap();
-    state = up.state().clone();
-    assert_eq!(block_on(up.commit()).unwrap(), 2);
-    // The final save never happens: the state still says version 1.
-    assert_eq!(state.version, Some(1));
-    assert_eq!(upload(&b, b"p3", &mut state).unwrap(), 3);
 }
 
 #[test]
@@ -305,11 +287,70 @@ fn custom_store_at_max_version() {
     }
 }
 
+/// A store that refuses each write with a conflict. After the first write it holds `held`.
+struct Late {
+    held: StoredValue,
+    writes: Cell<usize>,
+}
+
+impl KvStore for Late {
+    fn read<'a>(&'a self, _: &'a str, _: &'a str) -> StoreFuture<'a, Option<StoredValue>> {
+        let held = (self.writes.get() > 0).then(|| self.held.clone());
+        Box::pin(async move { Ok(held) })
+    }
+    fn write<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: Vec<u8>,
+        _: Option<i64>,
+    ) -> StoreFuture<'a, i64> {
+        self.writes.set(self.writes.get() + 1);
+        Box::pin(async {
+            Err(Error::Conflict {
+                details: "held".into(),
+            })
+        })
+    }
+    fn remove<'a>(&'a self, _: &'a str, _: &'a str, _: Option<i64>) -> StoreFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+    fn list<'a>(&'a self, _: &'a str) -> StoreFuture<'a, Vec<String>> {
+        Box::pin(async { Ok(vec![]) })
+    }
+}
+
+#[test]
+fn own_attempt_at_max_version_is_refused_before_the_retry() {
+    let secret = secret();
+    let a = seal(b"a", FP, &secret).unwrap();
+    let store = Late {
+        held: StoredValue {
+            value: a.bytes,
+            version: MAX_VERSION,
+        },
+        writes: Cell::new(0),
+    };
+    let b = backup(&store, &secret, "regtest");
+    // prepare reads nothing, so attempt A stays unsettled.
+    let state = TargetState {
+        version: Some(1),
+        attempts: vec![a.id],
+    };
+    let up = block_on(b.prepare(b"b", state)).unwrap();
+    // The write at 1 conflicts and finds A at MAX_VERSION: the retry has no next version.
+    assert!(matches!(
+        block_on(up.commit()),
+        Err(Error::InvalidRequest { .. })
+    ));
+    assert_eq!(store.writes.get(), 1);
+}
+
 #[test]
 fn own_attempt_that_does_not_open() {
     let mem = Server::default();
     let (mut state, b) = setup(&mem);
-    let up = block_on(b.prepare(b"p2", state.clone())).unwrap();
+    let up = block_on(b.prepare(b"p2", state)).unwrap();
     state = up.state().clone();
     let id = hex::decode(&state.attempts[0]).unwrap();
     let mut damaged = vec![1u8];
@@ -361,7 +402,7 @@ fn absent_with_known_version_creates_again() {
     *mem.value.borrow_mut() = None;
     // An unsettled attempt makes prepare read the absent object.
     state.attempts = vec!["00".repeat(32)];
-    let up = block_on(b.prepare(b"p2", state.clone())).unwrap();
+    let up = block_on(b.prepare(b"p2", state)).unwrap();
     assert_eq!(up.state().version, Some(1));
     assert_eq!(block_on(up.commit()).unwrap(), 1);
 }
@@ -374,7 +415,7 @@ fn attempts_keep_newest_sixteen() {
     state.attempts = seeds.clone();
     let mut ids = vec![];
     for _ in 0..20 {
-        let up = block_on(b.prepare(b"x", state.clone())).unwrap();
+        let up = block_on(b.prepare(b"x", state)).unwrap();
         state = up.state().clone();
         ids.push(state.attempts.last().unwrap().clone());
         if ids.len() == 1 {

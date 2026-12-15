@@ -58,12 +58,6 @@ jobs:
     timeout-minutes: 90
     env:
       IPHONEOS_DEPLOYMENT_TARGET: "13.0"
-      VSS_PSQL_ADDRESS: 127.0.0.1:5432
-      VSS_PSQL_USERNAME: postgres
-      VSS_PSQL_PASSWORD: postgres
-      VSS_PSQL_DEFAULT_DB: postgres
-      VSS_PSQL_VSS_DB: vss
-      VSS_BIND_ADDRESS: 127.0.0.1:8080
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

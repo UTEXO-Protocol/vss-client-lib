@@ -9,9 +9,6 @@
   "scripts": {
     "test": "UV_THREADPOOL_SIZE=1 node node_modules/bare/bin/bare test/smoke.js"
   },
-  "dependencies": {
-    "require-addon": "^1.1.0"
-  },
   "devDependencies": {
     "bare": "^1.21.0",
     "bare-assert": "^1.0.0",
@@ -19,6 +16,6 @@
     "bare-make": "^1.6.0",
     "bare-structured-clone": "^2.0.1",
     "bare-tcp": "^2.6.1",
-    "cmake-bare": "^1.4.0"
+    "cmake-bare": "^1.15.0"
   }
 }

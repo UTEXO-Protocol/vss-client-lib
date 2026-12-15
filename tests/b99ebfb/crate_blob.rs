@@ -10,7 +10,7 @@ mod crate_blob {
             env!("CARGO_MANIFEST_DIR"),
             "/../vss-client-lib/tests/fixtures/wasm/payload.bin"
         ));
-        let generated = [0, 1, 238, 239, 240, 478, 600, 1 << 20]
+        let generated = [0, 1, 230, 238, 239, 240, 469, 478, 600, 1 << 20]
             .map(|len| (0..len).map(|i| (i * 7 % 251) as u8).collect::<Vec<u8>>());
         for payload in generated.into_iter().chain([snapshot.to_vec()]) {
             let blob = vss_client_lib::backup::seal(&payload, "73c5da0a", &key).unwrap().bytes;

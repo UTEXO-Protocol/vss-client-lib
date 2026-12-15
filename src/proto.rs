@@ -129,5 +129,7 @@ mod tests {
         assert_eq!(count_list_entries(&[]), Some(0));
         assert_eq!(count_list_entries(&[0x0a, 0x05, 0x00]), None);
         assert_eq!(count_list_entries(&[0x0b]), None);
+        // A complete group under tag 1 is not an entry.
+        assert_eq!(count_list_entries(&[0x0b, 0x0c]), Some(0));
     }
 }

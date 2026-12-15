@@ -15,16 +15,15 @@ fn vectors() -> Value {
 }
 
 fn bytes<const N: usize>(v: &Value) -> [u8; N] {
-    hex::decode(v.as_str().unwrap())
-        .unwrap()
-        .try_into()
-        .unwrap()
+    let mut out = [0; N];
+    hex::decode_to_slice(v.as_str().unwrap(), &mut out).unwrap();
+    out
 }
 
 #[cfg(feature = "backup")]
 #[test]
 fn blob_matches_rn_vectors() {
-    // The file is RN's vectors file.
+    // The file is RN's vectors file. Its seven vectors have lengths 0, 1, 238, 239, 240, 478 and 600.
     let file = include_bytes!("fixtures/vss-vectors.json");
     assert_eq!(
         hex::encode(sha2::Sha256::digest(file)),
@@ -33,13 +32,6 @@ fn blob_matches_rn_vectors() {
     let v = vectors();
     let key = SecretKey::from_slice(&bytes::<32>(&v["signingKey"])).unwrap();
     let (salt, nonce) = (bytes::<32>(&v["salt"]), bytes::<19>(&v["nonce"]));
-    let lengths: Vec<u64> = v["encrypt"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| e["length"].as_u64().unwrap())
-        .collect();
-    assert_eq!(lengths, [0, 1, 238, 239, 240, 478, 600]);
     for e in v["encrypt"].as_array().unwrap() {
         let len = e["length"].as_u64().unwrap() as usize;
         let data: Vec<u8> = (0..len).map(|j| (j * 7 % 251) as u8).collect();

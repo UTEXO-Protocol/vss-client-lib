@@ -142,19 +142,13 @@ impl<T: HttpTransport> VssStore<T> {
         })
     }
 
-    /// Post a write or a remove. Its `200` body must decode as `M`.
-    async fn post_ok<M: Message + Default>(
-        &self,
-        endpoint: &str,
-        body: Vec<u8>,
-        timeout: Duration,
-    ) -> Result<(), Error> {
+    /// Post a write or a remove. Its `200` body must decode as an empty message.
+    async fn post_ok(&self, endpoint: &str, body: Vec<u8>, timeout: Duration) -> Result<(), Error> {
         let body = self
             .post(endpoint, body, timeout, MAX_OTHER_RESPONSE)
             .await?
             .ok_or_else(|| invalid(404, "Unknown error code 4"))?;
-        decode::<M>(&body)?;
-        Ok(())
+        decode::<()>(&body)
     }
 
     fn check_version(version: i64) -> Result<i64, Error> {
@@ -246,8 +240,7 @@ impl<T: HttpTransport> KvStore for VssStore<T> {
                 0 => t.write,
                 n => t.write + Duration::from_millis(len.div_ceil(n as usize) as u64),
             };
-            self.post_ok::<PutObjectResponse>("putObjects", body, timeout)
-                .await?;
+            self.post_ok("putObjects", body, timeout).await?;
             Ok(new)
         })
     }
@@ -279,7 +272,7 @@ impl<T: HttpTransport> KvStore for VssStore<T> {
                             value: vec![],
                         }],
                     };
-                    self.post_ok::<PutObjectResponse>("putObjects", body.encode_to_vec(), other)
+                    self.post_ok("putObjects", body.encode_to_vec(), other)
                         .await
                 }
                 None => {
@@ -291,12 +284,8 @@ impl<T: HttpTransport> KvStore for VssStore<T> {
                             value: vec![],
                         }),
                     };
-                    self.post_ok::<DeleteObjectResponse>(
-                        "deleteObject",
-                        body.encode_to_vec(),
-                        other,
-                    )
-                    .await
+                    self.post_ok("deleteObject", body.encode_to_vec(), other)
+                        .await
                 }
             }
         })

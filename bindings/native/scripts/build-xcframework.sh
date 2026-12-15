@@ -6,9 +6,9 @@ OUT=$ROOT/target/xcframework
 rm -rf "$OUT" && mkdir -p "$OUT" "$ROOT/dist"
 cd "$ROOT"
 export IPHONEOS_DEPLOYMENT_TARGET=13.0
-# The header names each export. A cargo cdylib also exports symbols of secp256k1.
-SYMS=$(grep -oE 'vss_[a-z]+\(' bindings/native/include/vss_client.h | tr -d '(' | sort -u)
-EXPORTS=$(for s in $SYMS; do printf ' -Wl,-u,_%s -Wl,-exported_symbol,_%s' "$s" "$s"; done)
+# The header names each export. Each name gets the Mach-O _ prefix. A cargo cdylib also exports symbols of secp256k1.
+SYMS=$(grep -oE 'vss_[a-z]+\(' bindings/native/include/vss_client.h | tr -d '(' | sort -u | sed 's/^/_/')
+EXPORTS=$(for s in $SYMS; do printf ' -Wl,-u,%s -Wl,-exported_symbol,%s' "$s" "$s"; done)
 # Build the static library of $3 and link it for the SDK $1 and the clang target $2.
 link() {
   cargo build -p vss-client-native --release --target "$3"
@@ -43,11 +43,10 @@ lipo -create -output "$OUT/sim.dylib" "$OUT/aarch64-apple-ios-sim.dylib" "$OUT/x
 framework sim "$OUT/sim.dylib"
 xcodebuild -create-xcframework -framework "$OUT/ios/VssClient.framework" \
   -framework "$OUT/sim/VssClient.framework" -output "$OUT/VssClient.xcframework"
-want=$(for s in $SYMS; do echo "_$s"; done)
 for bin in "$OUT"/VssClient.xcframework/*/VssClient.framework/VssClient; do
   for arch in $(lipo -archs "$bin"); do
     got=$(xcrun nm -gjU -arch "$arch" "$bin" | sort)
-    [ "$got" = "$want" ] || { echo "$bin ($arch) exports: $got" >&2; exit 1; }
+    [ "$got" = "$SYMS" ] || { echo "$bin ($arch) exports: $got" >&2; exit 1; }
   done
 done
 (cd "$OUT" && zip -qry "$ROOT/dist/VssClient.xcframework.zip" VssClient.xcframework)

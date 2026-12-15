@@ -219,17 +219,15 @@ on_after_work (uv_work_t *req, int status) {
   js_value_t *arg;
   if (w->kind == TARGET) {
     VssSlice d = vss_data(w->result);
-    if (w->result && vss_code(w->result) == 0) js_create_string_utf8(env, d.ptr, d.len, &arg);
+    if (vss_code(w->result) == 0) js_create_string_utf8(env, d.ptr, d.len, &arg);
     else js_get_null(env, &arg);
   } else if (w->kind == RELEASE) {
     js_get_undefined(env, &arg);
-  } else if (w->read_ok) {
-    arg = reply_object(env, 0, w->version, (VssSlice) {NULL, 0});
   } else {
     VssReply *r = w->result;
-    arg = r ? reply_object(env, vss_code(r), vss_version(r), vss_data(r)) : reply_object(env, 6, 0, (VssSlice) {NULL, 0});
+    arg = reply_object(env, w->read_ok ? 0 : vss_code(r), w->read_ok ? w->version : vss_version(r), vss_data(r));
   }
-  if (w->kind == PREPARE && w->result && vss_code(w->result) == 0) {
+  if (w->kind == PREPARE && vss_code(w->result) == 0) {
     vss_handle_t *h = calloc(1, sizeof(vss_handle_t));
     h->reply = w->result;
     js_value_t *handle;
@@ -238,7 +236,7 @@ on_after_work (uv_work_t *req, int status) {
     js_add_type_tag(env, handle, &handle_tag);
     js_set_named_property(env, arg, "handle", handle);
   } else {
-    if (w->result) vss_free(w->result);
+    vss_free(w->result);
   }
   call_back(env, w->cb, arg);
   js_close_handle_scope(env, scope);
