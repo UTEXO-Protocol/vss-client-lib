@@ -7,14 +7,12 @@ mod common;
 
 use std::cell::{Cell, RefCell};
 
-use common::upload;
+use common::{FP, backup, upload};
 use futures_executor::block_on;
 use prost::Message;
 use vss_client_lib::backup::*;
 use vss_client_lib::proto::*;
 use vss_client_lib::*;
-
-const FP: &str = "73c5da0a";
 
 #[derive(Clone, Copy)]
 enum Fault {
@@ -119,15 +117,21 @@ fn secret() -> SecretKey {
     SecretKey::from_slice(&[3; 32]).unwrap()
 }
 
+/// Prepare and commit on `store` from the known version.
+fn commit(store: &Stuck, known: Option<i64>) -> Result<i64, Error> {
+    let secret = secret();
+    let b = backup(store, &secret, "regtest");
+    let state = TargetState {
+        version: known,
+        attempts: vec![],
+    };
+    block_on(block_on(b.prepare(b"p", state)).unwrap().commit())
+}
+
 fn setup(server: &Server) -> (TargetState, Backup<'_>) {
     let s = Box::leak(Box::new(secret()));
     let store = VssStore::new("http://vss.test/vss".into(), "store".into(), *s, server);
-    let b = Backup {
-        store: Box::leak(Box::new(store)),
-        key: backup_key(FP, "regtest"),
-        fingerprint: FP,
-        secret: s,
-    };
+    let b = backup(Box::leak(Box::new(store)), s, "regtest");
     let mut state = TargetState::default();
     assert_eq!(upload(&b, b"p1", &mut state).unwrap(), 1);
     (state, b)
@@ -261,21 +265,11 @@ impl KvStore for Stuck {
 fn write_without_a_new_version_is_refused() {
     // Zero on a create, then the known version unchanged and decreased.
     for (returned, known) in [(0, None), (3, Some(3)), (2, Some(3))] {
-        let store = Stuck(returned, Cell::new(0));
-        let secret = secret();
-        let b = Backup {
-            store: &store,
-            key: backup_key(FP, "regtest"),
-            fingerprint: FP,
-            secret: &secret,
-        };
-        let state = TargetState {
-            version: known,
-            attempts: vec![],
-        };
-        let up = block_on(b.prepare(b"p", state)).unwrap();
         assert!(
-            matches!(block_on(up.commit()), Err(Error::InvalidResponse { .. })),
+            matches!(
+                commit(&Stuck(returned, Cell::new(0)), known),
+                Err(Error::InvalidResponse { .. })
+            ),
             "{returned} after {known:?}"
         );
     }
@@ -283,20 +277,6 @@ fn write_without_a_new_version_is_refused() {
 
 #[test]
 fn custom_store_at_max_version() {
-    let secret = secret();
-    let commit = |store: &Stuck, known| {
-        let b = Backup {
-            store,
-            key: backup_key(FP, "regtest"),
-            fingerprint: FP,
-            secret: &secret,
-        };
-        let state = TargetState {
-            version: known,
-            attempts: vec![],
-        };
-        block_on(block_on(b.prepare(b"p", state)).unwrap().commit())
-    };
     // A write that reaches MAX_VERSION is sent and accepted.
     let store = Stuck(MAX_VERSION, Cell::new(0));
     assert_eq!(commit(&store, Some(MAX_VERSION - 1)).unwrap(), MAX_VERSION);
@@ -315,14 +295,11 @@ fn custom_store_at_max_version() {
     // A stored version outside 1..=MAX_VERSION is refused.
     for version in [0, MAX_VERSION + 1] {
         let store = Stuck(version, Cell::new(0));
-        let b = Backup {
-            store: &store,
-            key: backup_key(FP, "regtest"),
-            fingerprint: FP,
-            secret: &secret,
-        };
         assert!(
-            matches!(block_on(b.version()), Err(Error::InvalidResponse { .. })),
+            matches!(
+                block_on(backup(&store, &secret(), "regtest").version()),
+                Err(Error::InvalidResponse { .. })
+            ),
             "{version}"
         );
     }
