@@ -50,7 +50,7 @@ impl fmt::Display for Error {
             }
             Self::FingerprintMismatch => f.write_str("fingerprint mismatch"),
             Self::Decryption => {
-                f.write_str("Decryption failed: wrong signing key or corrupted data")
+                f.write_str("Decryption failed: wrong encryption key or corrupted data")
             }
             Self::Rng { details } => write!(f, "RNG unavailable: {details}"),
         }

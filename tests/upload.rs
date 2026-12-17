@@ -6,6 +6,7 @@
 mod common;
 
 use std::cell::{Cell, RefCell};
+use std::time::Duration;
 
 use common::{FP, backup, upload};
 use futures_executor::block_on;
@@ -21,13 +22,35 @@ enum Fault {
     Duplicate,
 }
 
-/// A vss-server that holds one object.
+type Recorded = (String, String, Vec<u8>, Duration, usize);
+
+/// A vss-server that holds one object. It records each request.
 #[derive(Default)]
 struct Server {
+    requests: RefCell<Vec<Recorded>>,
     value: RefCell<Option<StoredValue>>,
     fault: Cell<Option<Fault>>,
     offline: Cell<bool>,
     writes: Cell<usize>,
+}
+
+/// The request without the blob bytes, which depend on the encryption key.
+fn recorded(r: &HttpRequest) -> Recorded {
+    let mut body = r.body.clone();
+    if r.url.ends_with("/putObjects") {
+        let mut put = PutObjectRequest::decode(&body[..]).unwrap();
+        put.transaction_items
+            .iter_mut()
+            .for_each(|i| i.value.clear());
+        body = put.encode_to_vec();
+    }
+    (
+        r.url.clone(),
+        r.authorization.clone(),
+        body,
+        r.timeout,
+        r.max_response_len,
+    )
 }
 
 fn answer(status: u16, body: Vec<u8>) -> HttpResponse {
@@ -67,6 +90,7 @@ impl Server {
 
 impl HttpTransport for &Server {
     fn post(&self, request: HttpRequest) -> StoreFuture<'_, HttpResponse> {
+        self.requests.borrow_mut().push(recorded(&request));
         Box::pin(async move {
             let lost = || Error::Network {
                 details: "lost".into(),
@@ -105,14 +129,15 @@ impl HttpTransport for &Server {
     }
 }
 
+const ENC: [u8; 32] = [4; 32];
+
 fn secret() -> SecretKey {
     SecretKey::from_slice(&[3; 32]).unwrap()
 }
 
 /// Prepare and commit on `store` from the known version.
 fn commit(store: &Stuck, known: Option<i64>) -> Result<i64, Error> {
-    let secret = secret();
-    let b = backup(store, &secret, "regtest");
+    let b = backup(store, &ENC, "regtest");
     let state = TargetState {
         version: known,
         attempts: vec![],
@@ -121,9 +146,13 @@ fn commit(store: &Stuck, known: Option<i64>) -> Result<i64, Error> {
 }
 
 fn setup(server: &Server) -> (TargetState, Backup<'_>) {
-    let s = Box::leak(Box::new(secret()));
-    let store = VssStore::new("https://vss.test/vss".into(), "store".into(), *s, server);
-    let b = backup(Box::leak(Box::new(store)), s, "regtest");
+    let store = VssStore::new(
+        "https://vss.test/vss".into(),
+        "store".into(),
+        secret(),
+        server,
+    );
+    let b = backup(Box::leak(Box::new(store)), &ENC, "regtest");
     let mut state = TargetState::default();
     assert_eq!(upload(&b, b"p1", &mut state).unwrap(), 1);
     (state, b)
@@ -241,6 +270,9 @@ impl KvStore for Stuck {
     fn list<'a>(&'a self, _: &'a str) -> StoreFuture<'a, Vec<String>> {
         Box::pin(async { Ok(vec![]) })
     }
+    fn signing_key_digest(&self) -> Option<[u8; 32]> {
+        None
+    }
 }
 
 #[test]
@@ -277,7 +309,7 @@ fn custom_store_at_max_version() {
     // A store with no `version` method reads the value.
     for version in [1, MAX_VERSION] {
         let store = Stuck(version, Cell::new(0));
-        let got = block_on(backup(&store, &secret(), "regtest").version());
+        let got = block_on(backup(&store, &ENC, "regtest").version());
         assert_eq!(got.unwrap(), Some(version));
     }
     // A stored version outside 1..=MAX_VERSION is refused.
@@ -285,7 +317,7 @@ fn custom_store_at_max_version() {
         let store = Stuck(version, Cell::new(0));
         assert!(
             matches!(
-                block_on(backup(&store, &secret(), "regtest").version()),
+                block_on(backup(&store, &ENC, "regtest").version()),
                 Err(Error::InvalidResponse { .. })
             ),
             "{version}"
@@ -324,12 +356,14 @@ impl KvStore for Late {
     fn list<'a>(&'a self, _: &'a str) -> StoreFuture<'a, Vec<String>> {
         Box::pin(async { Ok(vec![]) })
     }
+    fn signing_key_digest(&self) -> Option<[u8; 32]> {
+        None
+    }
 }
 
 #[test]
 fn own_attempt_at_max_version_is_refused_before_the_retry() {
-    let secret = secret();
-    let a = seal(b"a", FP, &secret).unwrap();
+    let a = seal(b"a", FP, &ENC).unwrap();
     let store = Late {
         held: StoredValue {
             value: a.bytes,
@@ -337,7 +371,7 @@ fn own_attempt_at_max_version_is_refused_before_the_retry() {
         },
         writes: Cell::new(0),
     };
-    let b = backup(&store, &secret, "regtest");
+    let b = backup(&store, &ENC, "regtest");
     // prepare reads nothing, so attempt A stays unsettled.
     let state = TargetState {
         version: Some(1),
@@ -370,7 +404,7 @@ fn own_attempt_that_does_not_open() {
 fn foreign_value_and_stale_writers_conflict() {
     let mem = Server::default();
     let (mut state, b) = setup(&mem);
-    let foreign = seal(b"other", FP, &secret()).unwrap().bytes;
+    let foreign = seal(b"other", FP, &ENC).unwrap().bytes;
     mem.set(foreign.clone(), 2);
     let writes = mem.writes.get();
     // A stale device without attempts.
@@ -406,9 +440,8 @@ fn plain_http_backup_sends_nothing() {
     let mem = Server::default();
     // Any post fails with a Network error.
     mem.offline.set(true);
-    let secret = secret();
-    let store = VssStore::new("http://vss.test/vss".into(), "store".into(), secret, &mem);
-    let b = backup(&store, &secret, "regtest");
+    let store = VssStore::new("http://vss.test/vss".into(), "store".into(), secret(), &mem);
+    let b = backup(&store, &ENC, "regtest");
     assert!(matches!(
         block_on(b.version()),
         Err(Error::InvalidRequest { .. })
@@ -461,4 +494,76 @@ fn state_reads_rn_schema() {
         serde_json::to_string(&TargetState::default()).unwrap(),
         r#"{"attempts":[]}"#
     );
+}
+
+fn unsettled() -> TargetState {
+    TargetState {
+        version: None,
+        attempts: vec!["00".repeat(32)],
+    }
+}
+
+#[test]
+fn only_the_encryption_key_opens() {
+    let mem = Server::default();
+    let (_, mut b) = setup(&mem);
+    let blob = mem.get().unwrap().value;
+    assert_eq!(open(&blob, FP, &ENC).unwrap(), b"p1");
+    assert!(matches!(
+        open(&blob, FP, &secret().secret_bytes()),
+        Err(Error::Decryption)
+    ));
+    b.encryption_key = &[6; 32];
+    assert!(matches!(block_on(b.download()), Err(Error::Decryption)));
+}
+
+/// Upload and download with `enc`. Return the requests.
+fn record(enc: &[u8; 32]) -> Vec<Recorded> {
+    let mem = Server::default();
+    let store = VssStore::new(
+        "https://vss.test/vss".into(),
+        "store".into(),
+        secret(),
+        &mem,
+    );
+    let b = backup(&store, enc, "regtest");
+    upload(&b, b"p", &mut unsettled()).unwrap();
+    assert_eq!(block_on(b.download()).unwrap().unwrap(), (b"p".to_vec(), 1));
+    mem.requests.take()
+}
+
+#[test]
+fn requests_depend_on_the_signing_key_only() {
+    let (a, b) = (record(&[4; 32]), record(&[6; 32]));
+    assert_eq!(a.len(), 3);
+    assert_eq!(a, b);
+    let token = auth_token(&secret(), 1_700_000_000);
+    assert!(a.iter().all(|r| r.1 == token));
+}
+
+#[test]
+fn equal_keys_are_refused_before_sending() {
+    let mem = Server::default();
+    let store = VssStore::new(
+        "https://vss.test/vss".into(),
+        "store".into(),
+        secret(),
+        &mem,
+    );
+    let same = secret().secret_bytes();
+    let b = backup(&store, &same, "regtest");
+    // With an unsettled attempt, prepare reads first.
+    assert!(matches!(
+        block_on(b.prepare(b"p", unsettled())),
+        Err(Error::InvalidRequest { .. })
+    ));
+    assert!(matches!(
+        block_on(b.download()),
+        Err(Error::InvalidRequest { .. })
+    ));
+    assert!(matches!(
+        block_on(b.version()),
+        Err(Error::InvalidRequest { .. })
+    ));
+    assert!(mem.requests.borrow().is_empty());
 }

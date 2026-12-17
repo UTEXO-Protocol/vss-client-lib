@@ -3,7 +3,6 @@
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
-use secp256k1::SecretKey;
 use sha2::Sha256;
 
 use crate::{Error, MAX_BLOB_LEN};
@@ -22,8 +21,8 @@ pub struct SealedBlob {
     pub id: String,
 }
 
-fn cipher(secret: &SecretKey, salt: &[u8]) -> XChaCha20Poly1305 {
-    let hk = Hkdf::<Sha256>::new(Some(salt), &secret.secret_bytes());
+fn cipher(key: &[u8; 32], salt: &[u8]) -> XChaCha20Poly1305 {
+    let hk = Hkdf::<Sha256>::new(Some(salt), key);
     let mut key = [0u8; 32];
     hk.expand(HKDF_INFO, &mut key)
         .expect("32 bytes is a valid length");
@@ -39,7 +38,7 @@ fn block_nonce(nonce: &[u8], index: usize, last: bool) -> XNonce {
 }
 
 /// Seal a payload with a fresh salt and nonce.
-pub fn seal(payload: &[u8], fingerprint: &str, secret: &SecretKey) -> Result<SealedBlob, Error> {
+pub fn seal(payload: &[u8], fingerprint: &str, key: &[u8; 32]) -> Result<SealedBlob, Error> {
     let mut salt = [0u8; SALT_LEN];
     let mut nonce = [0u8; NONCE_LEN];
     let rng = |e: getrandom::Error| Error::Rng {
@@ -47,14 +46,14 @@ pub fn seal(payload: &[u8], fingerprint: &str, secret: &SecretKey) -> Result<Sea
     };
     getrandom::getrandom(&mut salt).map_err(rng)?;
     getrandom::getrandom(&mut nonce).map_err(rng)?;
-    seal_with(payload, fingerprint, secret, salt, nonce)
+    seal_with(payload, fingerprint, key, salt, nonce)
 }
 
 /// Seal a payload with the given salt and nonce.
 pub fn seal_with(
     payload: &[u8],
     fingerprint: &str,
-    secret: &SecretKey,
+    key: &[u8; 32],
     salt: [u8; SALT_LEN],
     nonce: [u8; NONCE_LEN],
 ) -> Result<SealedBlob, Error> {
@@ -72,7 +71,7 @@ pub fn seal_with(
     plain.push(fp_len);
     plain.extend_from_slice(fingerprint.as_bytes());
     plain.extend_from_slice(payload);
-    let aead = cipher(secret, &salt);
+    let aead = cipher(key, &salt);
     let mut bytes = Vec::with_capacity(sealed_len);
     bytes.push(BLOB_VERSION);
     bytes.extend_from_slice(&salt);
@@ -92,7 +91,7 @@ pub fn seal_with(
 }
 
 /// Check and open a blob. Return the payload.
-pub fn open(blob: &[u8], fingerprint: &str, secret: &SecretKey) -> Result<Vec<u8>, Error> {
+pub fn open(blob: &[u8], fingerprint: &str, key: &[u8; 32]) -> Result<Vec<u8>, Error> {
     if blob.len() > MAX_BLOB_LEN || blob.len() < HEADER_LEN {
         return Err(Error::InvalidBlob);
     }
@@ -105,7 +104,7 @@ pub fn open(blob: &[u8], fingerprint: &str, secret: &SecretKey) -> Result<Vec<u8
     if ciphertext.len() % BLOCK_SEALED == 0 {
         return Err(Error::InvalidBlob);
     }
-    let aead = cipher(secret, salt);
+    let aead = cipher(key, salt);
     let (blocks, last) = ciphertext.as_chunks::<BLOCK_SEALED>();
     let blocks = blocks.iter().map(|b| (b.as_slice(), false));
     let mut plain = Vec::with_capacity(ciphertext.len());
@@ -137,8 +136,8 @@ mod tests {
 
     const FP: &str = "73c5da0a";
 
-    fn key(b: u8) -> SecretKey {
-        SecretKey::from_slice(&[b; 32]).unwrap()
+    fn key(b: u8) -> [u8; 32] {
+        [b; 32]
     }
 
     #[test]

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use prost::Message;
 use secp256k1::SecretKey;
+use sha2::{Digest, Sha256};
 
 use crate::http::body_cap;
 use crate::proto::*;
@@ -408,6 +409,9 @@ impl<T: HttpTransport> KvStore for VssStore<T> {
                 v => Ok(v),
             }
         })
+    }
+    fn signing_key_digest(&self) -> Option<[u8; 32]> {
+        Some(Sha256::digest(self.secret.secret_bytes()).into())
     }
 }
 

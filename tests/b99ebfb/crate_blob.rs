@@ -13,7 +13,7 @@ mod crate_blob {
         let generated = [0, 1, 230, 238, 239, 240, 469, 478, 600, 1 << 20]
             .map(|len| (0..len).map(|i| (i * 7 % 251) as u8).collect::<Vec<u8>>());
         for payload in generated.into_iter().chain([snapshot.to_vec()]) {
-            let blob = vss_client_lib::backup::seal(&payload, "73c5da0a", &key).unwrap().bytes;
+            let blob = vss_client_lib::backup::seal(&payload, "73c5da0a", &key.secret_bytes()).unwrap().bytes;
             assert_eq!(super::decode_backup_blob(&blob, "73c5da0a", &key).unwrap(), payload);
         }
     }

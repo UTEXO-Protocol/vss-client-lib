@@ -1,6 +1,6 @@
 const binding = require.addon('.', __filename)
 
-// config: { serverUrl, storeId, signingKey (32 bytes), fingerprint, network, allowPlainHttp }
+// config: { serverUrl, storeId, signingKey (32 bytes), encryptionKey (32 bytes, not the signing key), fingerprint, network, allowPlainHttp }
 // serverUrl is https, or http on localhost, 127.0.0.0/8 or [::1]. An own allowPlainHttp: true allows http to any host.
 // Use it only for a test host.
 

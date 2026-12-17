@@ -11,22 +11,22 @@ use vss_client_lib::backup::*;
 use vss_client_lib::*;
 
 const URL: &str = "http://127.0.0.1:8080/vss";
+const ENC: [u8; 32] = [9; 32];
 
-fn store_for(id: &str, secret: SecretKey) -> VssStore<NativeTransport> {
+/// A fresh signing key, so each test has its own partition.
+fn fresh() -> SecretKey {
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes).unwrap();
+    SecretKey::from_slice(&bytes).unwrap()
+}
+
+fn store(id: &str) -> VssStore<NativeTransport> {
     VssStore::new(
         URL.into(),
         id.into(),
-        secret,
+        fresh(),
         NativeTransport::new().unwrap(),
     )
-}
-
-/// A store with a fresh signing key, so each test has its own partition.
-fn store() -> (VssStore<NativeTransport>, SecretKey) {
-    let mut bytes = [0u8; 32];
-    getrandom::getrandom(&mut bytes).unwrap();
-    let secret = SecretKey::from_slice(&bytes).unwrap();
-    (store_for("store", secret), secret)
 }
 
 /// Records the endpoint of each request.
@@ -46,13 +46,13 @@ impl HttpTransport for &Counted {
 #[test]
 #[ignore = "needs the tests/server stack"]
 fn payloads_round_trip() {
-    let (_, secret) = store();
+    let secret = fresh();
     let counted = Counted(NativeTransport::new().unwrap(), RefCell::default());
     let s = VssStore::new(URL.into(), "store".into(), secret, &counted);
-    let b = backup(&s, &secret, "regtest");
+    let b = backup(&s, &ENC, "regtest");
     let mut state = TargetState::default();
     // A longer key is not the backup. The miss is one request.
-    let longer = backup(&s, &secret, "regtest2");
+    let longer = backup(&s, &ENC, "regtest2");
     upload(&longer, b"p", &mut TargetState::default()).unwrap();
     counted.1.take();
     assert_eq!(block_on(b.version()).unwrap(), None);
@@ -74,8 +74,8 @@ fn payloads_round_trip() {
 #[test]
 #[ignore = "needs the tests/server stack"]
 fn stale_writer_and_new_install_conflict() {
-    let (s, secret) = store();
-    let b = backup(&s, &secret, "regtest");
+    let s = store("store");
+    let b = backup(&s, &ENC, "regtest");
     let mut device = TargetState::default();
     upload(&b, b"one", &mut device).unwrap();
     let mut stale = device.clone();
@@ -98,7 +98,7 @@ fn stale_writer_and_new_install_conflict() {
 #[test]
 #[ignore = "needs the tests/server stack"]
 fn keys_list_and_remove_independently() {
-    let (s, _) = store();
+    let s = store("store");
     assert_eq!(block_on(s.read("ns", "a")).unwrap(), None);
     for (key, value, known, new) in [
         ("a", b"1", None, 1),
@@ -134,30 +134,30 @@ fn keys_list_and_remove_independently() {
 #[test]
 #[ignore = "needs the tests/server stack"]
 fn wrong_key_reads_nothing() {
-    let (s, secret) = store();
-    let b = backup(&s, &secret, "regtest");
+    let s = store("store");
+    let b = backup(&s, &ENC, "regtest");
     upload(&b, b"p", &mut TargetState::default()).unwrap();
-    let (other, other_secret) = store();
-    let b2 = backup(&other, &other_secret, "regtest");
+    let other = store("store");
+    let b2 = backup(&other, &ENC, "regtest");
     assert_eq!(block_on(b2.download()).unwrap(), None);
 }
 
 /// The row that rgb-lib-wasm `b99ebfb` wrote: a wallet snapshot, at its store id and key.
-/// The store id is verbatim: run it on a fresh stack.
 #[test]
 #[ignore = "needs the tests/server stack"]
 fn wasm_row_restores_and_commits() {
     let row: Value = serde_json::from_str(include_str!("fixtures/wasm/row.json")).unwrap();
-    let secret = SecretKey::from_slice(&std::array::from_fn::<u8, 32, _>(|i| i as u8 + 1)).unwrap();
+    let captured: [u8; 32] = std::array::from_fn(|i| i as u8 + 1);
+    let secret = SecretKey::from_slice(&captured).unwrap();
     assert_eq!(pubkey_hex(&secret), row["pubkey"]);
     let store_id = row["store_id"].as_str().unwrap();
-    let s = store_for(store_id, secret);
+    let s = store(store_id);
     let (namespace, key) = row["key"].as_str().unwrap().split_once('/').unwrap();
     assert_eq!(namespace, BACKUP_NAMESPACE);
     assert_eq!(key, backup_key(FP, "Regtest"));
     let value = include_bytes!("fixtures/wasm/row-value.bin").to_vec();
     assert_eq!(block_on(s.write(namespace, key, value, None)).unwrap(), 1);
-    let b = backup(&s, &secret, "Regtest");
+    let b = backup(&s, &captured, "Regtest");
     let (payload, version) = block_on(b.download()).unwrap().unwrap();
     assert_eq!(payload, include_bytes!("fixtures/wasm/payload.bin"));
     assert_eq!(version, 1);
@@ -169,7 +169,6 @@ fn wasm_row_restores_and_commits() {
 }
 
 /// The rows that rgb-sdk-rn `f9d3102` writes in derived and explicit mode, and its state file.
-/// The store ids are verbatim: run it on a fresh stack.
 #[test]
 #[ignore = "needs the tests/server stack"]
 fn rn_rows_restore_and_commit() {
@@ -191,16 +190,17 @@ fn rn_rows_restore_and_commit() {
     for (mode, key, value) in cases {
         let row = &rows[mode];
         let secret = SecretKey::from_slice(&key).unwrap();
+        let enc: [u8; 32] = key.clone().try_into().unwrap();
         assert_eq!(pubkey_hex(&secret), row["pubkey"]);
         let store_id = row["store_id"].as_str().unwrap();
         let full_key = row["key"].as_str().unwrap();
-        let s = store_for(store_id, secret);
+        let s = store(store_id);
         let (namespace, key) = full_key.split_once('/').unwrap();
         assert_eq!(namespace, BACKUP_NAMESPACE);
         assert_eq!(key, backup_key(FP, "regtest"));
         let written = block_on(s.write(namespace, key, value.to_vec(), None)).unwrap();
         assert_eq!(written, row["version"].as_i64().unwrap());
-        let b = backup(&s, &secret, "regtest");
+        let b = backup(&s, &enc, "regtest");
         let (payload, version) = block_on(b.download()).unwrap().unwrap();
         assert_eq!(payload, include_bytes!("fixtures/rn/archive.bin"));
         assert_eq!(version, 1);
