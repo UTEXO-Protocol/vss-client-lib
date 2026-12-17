@@ -19,7 +19,7 @@ static const js_type_tag_t handle_tag = {0x7b1e4c0a9d2f4e61, 0xa4c83f5d12b60e97}
 /* The largest integer that a JS number holds exactly. */
 #define MAX_SAFE_INTEGER 9007199254740991LL
 
-enum { TARGET, PREPARE, COMMIT, RELEASE, READ };
+enum { TARGET, PREPARE, COMMIT, RELEASE, READ, VERSION };
 
 typedef struct {
   uv_work_t req;
@@ -73,9 +73,17 @@ static void
 read_config (js_env_t *env, js_value_t *obj, js_value_t *plain, vss_work_t *w) {
   const char *names[5] = {"serverUrl", "storeId", "signingKey", "fingerprint", "network"};
   VssSlice *slices[5] = {&w->config.server_url, &w->config.store_id, &w->config.signing_key, &w->config.fingerprint, &w->config.network};
+  /* A slice that is not set stays null, and the library refuses it. */
+  bool is_object;
+  js_is_object(env, obj, &is_object);
+  if (!is_object) return;
   for (int i = 0; i < 5; i++) {
     js_value_t *v;
-    js_get_named_property(env, obj, names[i], &v);
+    if (js_get_named_property(env, obj, names[i], &v) != 0) {
+      js_value_t *error;
+      js_get_and_clear_last_exception(env, &error);
+      return;
+    }
     size_t len;
     w->parts[i] = i == 2 ? copy_bytes(env, v, &len) : copy_text(env, v, &len);
     slices[i]->ptr = w->parts[i];
@@ -130,6 +138,9 @@ on_work (uv_work_t *req) {
     break;
   case RELEASE:
     vss_free(w->prepared);
+    break;
+  case VERSION:
+    w->result = vss_stored_version(&w->config);
     break;
   case READ: {
     if (w->path_len && memchr(w->path, 0, w->path_len)) break;
@@ -257,15 +268,25 @@ queue (js_env_t *env, vss_work_t *w, js_value_t *cb) {
 }
 
 static js_value_t *
-addon_target (js_env_t *env, js_callback_info_t *info) {
+queue_config (js_env_t *env, js_callback_info_t *info, int kind) {
   size_t argc = 3;
   js_value_t *argv[3];
   js_get_callback_info(env, info, &argc, argv, NULL, NULL);
   vss_work_t *w = calloc(1, sizeof(vss_work_t));
-  w->kind = TARGET;
+  w->kind = kind;
   read_config(env, argv[0], argv[2], w);
   queue(env, w, argv[1]);
   return NULL;
+}
+
+static js_value_t *
+addon_target (js_env_t *env, js_callback_info_t *info) {
+  return queue_config(env, info, TARGET);
+}
+
+static js_value_t *
+addon_version (js_env_t *env, js_callback_info_t *info) {
+  return queue_config(env, info, VERSION);
 }
 
 static js_value_t *
@@ -352,6 +373,7 @@ vss_exports (js_env_t *env, js_value_t *exports) {
   V("commit", addon_commit)
   V("release", addon_release)
   V("read", addon_read)
+  V("version", addon_version)
 #undef V
   return exports;
 }

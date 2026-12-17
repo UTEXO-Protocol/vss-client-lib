@@ -181,6 +181,47 @@ impl<T: HttpTransport> VssStore<T> {
         decode::<()>(&body)
     }
 
+    /// Read key versions under `prefix`, page by page. Give each page to `take`, and stop when
+    /// it returns `Some`.
+    async fn scan<R>(
+        &self,
+        prefix: &str,
+        page_size: Option<i32>,
+        timeout: Duration,
+        mut take: impl FnMut(Vec<KeyValue>) -> Option<R>,
+    ) -> Result<Option<R>, Error> {
+        let mut count = 0usize;
+        let mut page_token = None;
+        for _ in 0..MAX_LIST_PAGES {
+            let body = ListKeyVersionsRequest {
+                store_id: self.store_id.clone(),
+                key_prefix: Some(prefix.to_string()),
+                page_size,
+                page_token,
+            }
+            .encode_to_vec();
+            let body = self
+                .post("listKeyVersions", body, timeout, MAX_LIST_RESPONSE)
+                .await?
+                .ok_or_else(|| invalid(404, "Unknown error code 4"))?;
+            // Count before decoding, so a decoded page holds at most MAX_LIST_KEYS entries.
+            count += crate::proto::count_list_entries(&body)
+                .ok_or_else(|| invalid(200, "Decode response: invalid list page"))?;
+            if count > MAX_LIST_KEYS {
+                return Err(too_large("store list has too many keys"));
+            }
+            let page = decode::<ListKeyVersionsResponse>(&body)?;
+            if let Some(r) = take(page.key_versions) {
+                return Ok(Some(r));
+            }
+            match page.next_page_token.filter(|t| !t.is_empty()) {
+                Some(token) => page_token = Some(token),
+                None => return Ok(None),
+            }
+        }
+        Err(too_large("store list has too many pages"))
+    }
+
     fn check_version(version: i64) -> Result<i64, Error> {
         if version < 1 {
             return Err(Error::InvalidRequest {
@@ -195,6 +236,9 @@ impl<T: HttpTransport> VssStore<T> {
         Ok(version + 1)
     }
 }
+
+/// The maximum page size of vss-server.
+const VERSION_PAGE_SIZE: i32 = 100;
 
 fn decode<M: Message + Default>(body: &[u8]) -> Result<M, Error> {
     M::decode(body).map_err(|e| invalid(200, format!("Decode response: {e}")))
@@ -326,43 +370,43 @@ impl<T: HttpTransport> KvStore for VssStore<T> {
             let prefix = vss_key(namespace, "x")?;
             let prefix = &prefix[..prefix.len() - 1];
             let mut keys = vec![];
-            let mut count = 0usize;
-            let mut page_token = None;
-            for _ in 0..MAX_LIST_PAGES {
-                let body = ListKeyVersionsRequest {
-                    store_id: self.store_id.clone(),
-                    key_prefix: Some(prefix.to_string()),
-                    page_size: self.page_size,
-                    page_token,
-                }
-                .encode_to_vec();
-                let body = self
-                    .post(
-                        "listKeyVersions",
-                        body,
-                        self.timeouts.other,
-                        MAX_LIST_RESPONSE,
-                    )
+            self.scan(prefix, self.page_size, self.timeouts.other, |page| {
+                let names = page.iter().filter_map(|kv| kv.key.strip_prefix(prefix));
+                keys.extend(names.map(str::to_string));
+                None::<()>
+            })
+            .await?;
+            Ok(keys)
+        })
+    }
+
+    fn version<'a>(&'a self, namespace: &'a str, key: &'a str) -> StoreFuture<'a, Option<i64>> {
+        Box::pin(async move {
+            let full = vss_key(namespace, key)?;
+            // Some servers match a prefix with LIKE, where `\`, `_` and `%` are pattern characters.
+            // Others match it literally. No escape is right on both, so read the value.
+            let found = if full.contains(['\\', '_', '%']) {
+                self.read(namespace, key).await?.map(|v| v.version)
+            } else {
+                // Servers sort differently. Only a full page can have more entries after it.
+                let take = |page: Vec<KeyValue>| {
+                    let full_page = page.len() >= VERSION_PAGE_SIZE as usize;
+                    match page.into_iter().find(|kv| kv.key == full) {
+                        Some(kv) => Some(Some(kv.version)),
+                        None if full_page => None,
+                        None => Some(None),
+                    }
+                };
+                self.scan(&full, Some(VERSION_PAGE_SIZE), self.timeouts.read, take)
                     .await?
-                    .ok_or_else(|| invalid(404, "Unknown error code 4"))?;
-                // Count before decoding, so a decoded page holds at most MAX_LIST_KEYS entries.
-                count += crate::proto::count_list_entries(&body)
-                    .ok_or_else(|| invalid(200, "Decode response: invalid list page"))?;
-                if count > MAX_LIST_KEYS {
-                    return Err(too_large("store list has too many keys"));
+                    .flatten()
+            };
+            match found {
+                Some(v) if !(1..=MAX_VERSION).contains(&v) => {
+                    Err(invalid(200, "VSS returned an invalid object"))
                 }
-                let page = decode::<ListKeyVersionsResponse>(&body)?;
-                keys.extend(
-                    page.key_versions
-                        .into_iter()
-                        .filter_map(|kv| kv.key.strip_prefix(prefix).map(str::to_string)),
-                );
-                match page.next_page_token {
-                    Some(token) if !token.is_empty() => page_token = Some(token),
-                    _ => return Ok(keys),
-                }
+                v => Ok(v),
             }
-            Err(too_large("store list has too many pages"))
         })
     }
 }

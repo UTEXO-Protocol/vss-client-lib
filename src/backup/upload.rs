@@ -40,14 +40,18 @@ pub struct PreparedUpload<'b> {
     state: TargetState,
 }
 
+fn invalid_version() -> Error {
+    Error::InvalidResponse {
+        status: 200,
+        details: "backup store returned an invalid version".to_string(),
+    }
+}
+
 impl Backup<'_> {
     /// Read the stored value. A version outside 1..=MAX_VERSION is refused.
     async fn read(&self) -> Result<Option<StoredValue>, Error> {
         match self.store.read(BACKUP_NAMESPACE, &self.key).await? {
-            Some(v) if !(1..=MAX_VERSION).contains(&v.version) => Err(Error::InvalidResponse {
-                status: 200,
-                details: "backup store returned an invalid version".to_string(),
-            }),
+            Some(v) if !(1..=MAX_VERSION).contains(&v.version) => Err(invalid_version()),
             v => Ok(v),
         }
     }
@@ -96,7 +100,10 @@ impl Backup<'_> {
 
     /// Return the stored version.
     pub async fn version(&self) -> Result<Option<i64>, Error> {
-        Ok(self.read().await?.map(|v| v.version))
+        match self.store.version(BACKUP_NAMESPACE, &self.key).await? {
+            Some(v) if !(1..=MAX_VERSION).contains(&v) => Err(invalid_version()),
+            v => Ok(v),
+        }
     }
 }
 

@@ -46,6 +46,17 @@ struct Owner {
     store: VssStore<NativeTransport>,
 }
 
+impl Owner {
+    fn backup(&self) -> Backup<'_> {
+        Backup {
+            store: &self.store,
+            key: self.key.clone(),
+            fingerprint: &self.fingerprint,
+            secret: &self.secret,
+        }
+    }
+}
+
 impl Drop for Owner {
     fn drop(&mut self) {
         self.secret.non_secure_erase();
@@ -184,12 +195,7 @@ pub unsafe extern "C" fn vss_prepare(
         let owner = Box::into_raw(Box::new(unsafe { owner(c) }?));
         // SAFETY: `owner` lives until Prepared drops it.
         let o: &'static Owner = unsafe { &*owner };
-        let backup = Box::into_raw(Box::new(Backup {
-            store: &o.store,
-            key: o.key.clone(),
-            fingerprint: &o.fingerprint,
-            secret: &o.secret,
-        }));
+        let backup = Box::into_raw(Box::new(o.backup()));
         // From here Prepared frees both on every exit.
         let mut prepared = Prepared {
             upload: None,
@@ -247,12 +253,7 @@ pub unsafe extern "C" fn vss_read(c: *const VssConfig, out_path: VssSlice) -> *m
     guard(|| {
         // SAFETY: the caller keeps the contract of this call.
         let (o, out) = unsafe { (owner(c)?, text(out_path)?) };
-        let b = Backup {
-            store: &o.store,
-            key: o.key.clone(),
-            fingerprint: &o.fingerprint,
-            secret: &o.secret,
-        };
+        let b = o.backup();
         Some(match block_on(b.download()) {
             Ok(None) => reply(NOT_FOUND, 0, vec![]),
             Ok(Some((payload, version))) => {
@@ -264,6 +265,23 @@ pub unsafe extern "C" fn vss_read(c: *const VssConfig, out_path: VssSlice) -> *m
                 }
                 reply(OK, version, vec![])
             }
+            Err(e) => error_reply(&e),
+        })
+    })
+}
+
+/// Return the stored version of the backup. Send no `getObject`.
+///
+/// # Safety
+/// As [`vss_target`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vss_stored_version(c: *const VssConfig) -> *mut VssReply {
+    guard(|| {
+        // SAFETY: the caller keeps the contract of this call.
+        let o = unsafe { owner(c) }?;
+        Some(match block_on(o.backup().version()) {
+            Ok(None) => reply(NOT_FOUND, 0, vec![]),
+            Ok(Some(v)) => reply(OK, v, vec![]),
             Err(e) => error_reply(&e),
         })
     })
