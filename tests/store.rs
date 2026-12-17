@@ -375,6 +375,7 @@ fn plain_http_is_refused_before_sending() {
             block_on(s.remove("backup", "k", Some(1))),
             block_on(s.remove("backup", "k", None)),
             block_on(s.list("backup")).map(|_| ()),
+            block_on(s.version("backup", "k")).map(|_| ()),
         ] {
             let e = r.unwrap_err();
             assert!(matches!(e, Error::InvalidRequest { .. }), "{e}");
@@ -407,5 +408,125 @@ fn loopback_https_and_opt_in_are_sent() {
         block_on(s.remove("backup", "k", None)).unwrap();
         let sent = rec.sent.borrow();
         assert_eq!(sent.last().unwrap().url, format!("{url}/deleteObject"));
+    }
+}
+
+/// A page as vss-server sends it, with empty values.
+fn versions(entries: &[(&str, i64)], token: &str) -> Vec<u8> {
+    ListKeyVersionsResponse {
+        key_versions: entries.iter().map(|(k, v)| kv(k, *v, b"")).collect(),
+        next_page_token: Some(token.into()),
+        global_version: None,
+    }
+    .encode_to_vec()
+}
+
+#[test]
+fn version_reads_one_key_by_list() {
+    let rec = Recorder::default();
+    let s = store(&rec).with_timeouts(Timeouts {
+        read: Duration::from_secs(7),
+        write: Duration::from_secs(1),
+        write_bytes_per_ms: 0,
+        other: Duration::from_secs(3),
+    });
+    let name = "wallet/73c5da0a/regtest";
+    let full = format!("backup/{name}");
+    let longer = format!("{full}2");
+    let version = |key: &str| block_on(s.version("backup", key));
+    let list = |r: &HttpRequest| ListKeyVersionsRequest::decode(&r.body[..]).unwrap();
+
+    // vss-server sends a token with each page that has entries, and "" with an empty page.
+    rec.reply(200, versions(&[(&longer, 9), (&full, 4)], &full));
+    assert_eq!(version(name).unwrap(), Some(4));
+    let sent = rec.sent.take();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].url, "https://vss.test/vss/listKeyVersions");
+    assert_eq!(sent[0].timeout, Duration::from_secs(7));
+    assert_eq!(sent[0].max_response_len, MAX_LIST_RESPONSE);
+    let request = list(&sent[0]);
+    assert_eq!(request.store_id, "store");
+    assert_eq!(request.key_prefix.as_deref(), Some(full.as_str()));
+    assert_eq!(
+        (request.page_token.as_deref(), request.page_size),
+        (None, Some(100))
+    );
+
+    rec.reply(200, versions(&[], ""));
+    assert_eq!(version(name).unwrap(), None);
+    assert_eq!(rec.sent.take().len(), 1);
+
+    // A page with fewer than 100 entries is the last page, whatever its token.
+    rec.reply(200, versions(&[(&longer, 9)], &longer));
+    assert_eq!(version(name).unwrap(), None);
+    assert_eq!(rec.sent.take().len(), 1);
+
+    // After a full page the next page is read. The order of a list is not known.
+    let others: Vec<String> = (0..100).map(|i| format!("{full}{i}")).collect();
+    let others: Vec<(&str, i64)> = others.iter().map(|k| (k.as_str(), 9)).collect();
+    rec.reply(200, versions(&others, &longer))
+        .reply(200, versions(&[(&full, 4)], &full));
+    assert_eq!(version(name).unwrap(), Some(4));
+    let sent = rec.sent.take();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(list(&sent[1]).page_token.as_deref(), Some(longer.as_str()));
+
+    // A server can match `\`, `_` and `%` as a pattern, so such a key is read.
+    for name in ["reg\\test", "reg_test", "reg%test"] {
+        rec.reply(200, object(&format!("backup/{name}"), 5, "x"));
+        assert_eq!(version(name).unwrap(), Some(5));
+        let sent = rec.sent.take();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].url, "https://vss.test/vss/getObject");
+    }
+
+    for v in [0, -1, MAX_VERSION + 1] {
+        rec.reply(200, versions(&[(&full, v)], ""));
+        assert!(
+            matches!(
+                version(name),
+                Err(Error::InvalidResponse { status: 200, .. })
+            ),
+            "{v}"
+        );
+    }
+    rec.sent.take();
+
+    assert!(matches!(
+        version(&"k".repeat(MAX_KEY_LEN)),
+        Err(Error::InvalidRequest { .. })
+    ));
+    assert!(rec.sent.borrow().is_empty());
+
+    // `list` keeps the other timeout.
+    rec.reply(200, versions(&[], ""));
+    block_on(s.list("backup")).unwrap();
+    assert_eq!(rec.sent.borrow()[0].timeout, Duration::from_secs(3));
+}
+
+#[cfg(feature = "backup")]
+#[test]
+fn backup_version_sends_one_list() {
+    use vss_client_lib::backup::*;
+    let rec = Recorder::default();
+    let s = store(&rec);
+    let secret = key();
+    let b = Backup {
+        store: &s,
+        key: backup_key("73c5da0a", "regtest"),
+        fingerprint: "73c5da0a",
+        secret: &secret,
+    };
+    let full = format!("{BACKUP_NAMESPACE}/{}", b.key);
+    let longer = format!("{full}2");
+    rec.reply(200, versions(&[(&full, 4), (&longer, 9)], &longer));
+    assert_eq!(block_on(b.version()).unwrap(), Some(4));
+    rec.reply(200, versions(&[], ""));
+    assert_eq!(block_on(b.version()).unwrap(), None);
+    let sent = rec.sent.borrow();
+    assert_eq!(sent.len(), 2);
+    for r in sent.iter() {
+        assert_eq!(r.url, "https://vss.test/vss/listKeyVersions");
+        assert_eq!(r.timeout, Timeouts::default().read);
     }
 }

@@ -4,7 +4,6 @@
 #[path = "common/socket.rs"]
 mod socket;
 
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use vss_client_lib::*;
@@ -39,13 +38,10 @@ fn plain_http_skips_the_env_proxy() {
     }
     block_on(store(url).remove("backup", "k", None)).unwrap();
     assert_eq!(
-        (
-            served.load(Ordering::SeqCst),
-            proxied.load(Ordering::SeqCst)
-        ),
+        (served.lock().unwrap().len(), proxied.lock().unwrap().len()),
         (1, 0)
     );
     let e = block_on(store("https://vss.test/vss".into()).remove("backup", "k", None)).unwrap_err();
     assert!(matches!(e, Error::Network { .. }), "{e}");
-    assert_eq!(proxied.load(Ordering::SeqCst), 1);
+    assert_eq!(proxied.lock().unwrap().len(), 1);
 }
