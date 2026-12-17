@@ -10,9 +10,10 @@ extern "C" {
 
 /* Text is UTF-8. The ptr of an input slice is never NULL, also when len is 0. */
 typedef struct { const uint8_t *ptr; size_t len; } VssSlice;
-/* signing_key: 32 bytes. allow_plain_http: 1 allows http:// to any host. Use 1 only for a test host.
+/* signing_key: 32 bytes, signs the requests. encryption_key: 32 bytes, seals and opens the backup.
+ * The two keys must differ. allow_plain_http: 1 allows http:// to any host. Use 1 only for a test host.
  * Any other value allows http:// only on localhost, 127.0.0.0/8 and [::1]. */
-typedef struct { VssSlice server_url, store_id, signing_key, fingerprint, network; uint8_t allow_plain_http; } VssConfig;
+typedef struct { VssSlice server_url, store_id, signing_key, encryption_key, fingerprint, network; uint8_t allow_plain_http; } VssConfig;
 typedef struct VssReply VssReply;
 
 /* data: the target label. */

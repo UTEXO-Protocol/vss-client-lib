@@ -30,7 +30,8 @@ pub struct Backup<'a> {
     pub store: &'a dyn KvStore,
     pub key: String,
     pub fingerprint: &'a str,
-    pub secret: &'a SecretKey,
+    /// Seals and opens the blobs. It must differ from the signing key of `store`.
+    pub encryption_key: &'a [u8; 32],
 }
 
 /// A sealed upload. The caller saves [`PreparedUpload::state`] before [`PreparedUpload::commit`].
@@ -48,6 +49,16 @@ fn invalid_version() -> Error {
 }
 
 impl Backup<'_> {
+    fn check_keys(&self) -> Result<(), Error> {
+        let digest: [u8; 32] = Sha256::digest(self.encryption_key).into();
+        if self.store.signing_key_digest() == Some(digest) {
+            return Err(Error::InvalidRequest {
+                details: "encryption key equals the signing key".to_string(),
+            });
+        }
+        Ok(())
+    }
+
     /// Read the stored value. A version outside 1..=MAX_VERSION is refused.
     async fn read(&self) -> Result<Option<StoredValue>, Error> {
         match self.store.read(BACKUP_NAMESPACE, &self.key).await? {
@@ -62,6 +73,7 @@ impl Backup<'_> {
         payload: &[u8],
         mut state: TargetState,
     ) -> Result<PreparedUpload<'_>, Error> {
+        self.check_keys()?;
         if !state.attempts.is_empty() {
             match self.read().await? {
                 Some(v) if state.is_own(&v.value) => {
@@ -76,7 +88,7 @@ impl Backup<'_> {
                 _ => {}
             }
         }
-        let sealed = seal(payload, self.fingerprint, self.secret)?;
+        let sealed = seal(payload, self.fingerprint, self.encryption_key)?;
         state.attempts.push(sealed.id);
         let extra = state.attempts.len().saturating_sub(MAX_ATTEMPTS);
         state.attempts.drain(..extra);
@@ -89,9 +101,10 @@ impl Backup<'_> {
 
     /// Read and open the backup. Return the payload and its version.
     pub async fn download(&self) -> Result<Option<(Vec<u8>, i64)>, Error> {
+        self.check_keys()?;
         match self.read().await? {
             Some(v) => Ok(Some((
-                open(&v.value, self.fingerprint, self.secret)?,
+                open(&v.value, self.fingerprint, self.encryption_key)?,
                 v.version,
             ))),
             None => Ok(None),
@@ -100,6 +113,7 @@ impl Backup<'_> {
 
     /// Return the stored version.
     pub async fn version(&self) -> Result<Option<i64>, Error> {
+        self.check_keys()?;
         match self.store.version(BACKUP_NAMESPACE, &self.key).await? {
             Some(v) if !(1..=MAX_VERSION).contains(&v) => Err(invalid_version()),
             v => Ok(v),

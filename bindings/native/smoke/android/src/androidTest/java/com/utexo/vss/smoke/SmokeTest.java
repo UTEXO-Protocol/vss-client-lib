@@ -29,9 +29,9 @@ public class SmokeTest {
         public static class ByValue extends Slice implements Structure.ByValue {}
     }
 
-    @Structure.FieldOrder({"serverUrl", "storeId", "signingKey", "fingerprint", "network", "allowPlainHttp"})
+    @Structure.FieldOrder({"serverUrl", "storeId", "signingKey", "encryptionKey", "fingerprint", "network", "allowPlainHttp"})
     public static class Config extends Structure {
-        public Slice.ByValue serverUrl, storeId, signingKey, fingerprint, network;
+        public Slice.ByValue serverUrl, storeId, signingKey, encryptionKey, fingerprint, network;
         public byte allowPlainHttp;
     }
 
@@ -73,6 +73,9 @@ public class SmokeTest {
         byte[] key = new byte[32];
         key[31] = 1;
         c.signingKey = slice(key);
+        byte[] enc = new byte[32];
+        enc[31] = 2;
+        c.encryptionKey = slice(enc);
         c.fingerprint = text("73c5da0a");
         c.network = text("regtest");
         c.allowPlainHttp = 1;

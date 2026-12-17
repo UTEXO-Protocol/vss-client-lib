@@ -2,7 +2,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use vss_client_lib::backup::*;
 use vss_client_lib::*;
@@ -19,6 +19,7 @@ pub struct VssConfig {
     pub server_url: VssSlice,
     pub store_id: VssSlice,
     pub signing_key: VssSlice,
+    pub encryption_key: VssSlice,
     pub fingerprint: VssSlice,
     pub network: VssSlice,
     pub allow_plain_http: u8,
@@ -41,6 +42,7 @@ struct Owner {
     url: String,
     store_id: String,
     secret: SecretKey,
+    encryption: [u8; 32],
     fingerprint: String,
     key: String,
     store: VssStore<NativeTransport>,
@@ -52,7 +54,7 @@ impl Owner {
             store: &self.store,
             key: self.key.clone(),
             fingerprint: &self.fingerprint,
-            secret: &self.secret,
+            encryption_key: &self.encryption,
         }
     }
 }
@@ -60,6 +62,7 @@ impl Owner {
 impl Drop for Owner {
     fn drop(&mut self) {
         self.secret.non_secure_erase();
+        self.encryption.zeroize();
     }
 }
 
@@ -104,6 +107,10 @@ unsafe fn owner(c: *const VssConfig) -> Option<Owner> {
     unsafe {
         let c = c.as_ref()?;
         let secret = SecretKey::from_slice(borrow(c.signing_key)?).ok()?;
+        let encryption = <[u8; 32]>::try_from(borrow(c.encryption_key)?).ok()?;
+        if encryption == secret.secret_bytes() {
+            return None;
+        }
         let (url, store_id) = (text(c.server_url)?, text(c.store_id)?);
         let (fingerprint, network) = (text(c.fingerprint)?, text(c.network)?);
         let transport = NativeTransport::new().ok()?;
@@ -118,6 +125,7 @@ unsafe fn owner(c: *const VssConfig) -> Option<Owner> {
             url,
             store_id,
             secret,
+            encryption,
         })
     }
 }

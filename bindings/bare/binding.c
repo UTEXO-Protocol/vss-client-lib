@@ -26,7 +26,7 @@ typedef struct {
   js_env_t *env;
   js_ref_t *cb;
   int kind;
-  uint8_t *parts[5];
+  uint8_t *parts[6];
   VssConfig config;
   int64_t known;
   uint8_t *attempts;
@@ -51,9 +51,10 @@ copy_text (js_env_t *env, js_value_t *value, size_t *len) {
   return out;
 }
 
-/* A Uint8Array only: the length of any other typed array is not a byte count. */
+/* A Uint8Array only: the length of any other typed array is not a byte count.
+ * A `want` other than 0 refuses every other length before the copy. */
 static uint8_t *
-copy_bytes (js_env_t *env, js_value_t *value, size_t *len) {
+copy_bytes (js_env_t *env, js_value_t *value, size_t *len, size_t want) {
   bool is_typedarray;
   js_is_typedarray(env, value, &is_typedarray);
   *len = 0;
@@ -62,22 +63,30 @@ copy_bytes (js_env_t *env, js_value_t *value, size_t *len) {
   void *data;
   size_t n;
   js_get_typedarray_info(env, value, &type, &data, &n, NULL, NULL);
-  if (type != js_uint8array) return NULL;
+  if (type != js_uint8array || (want && n != want)) return NULL;
   uint8_t *out = malloc(n ? n : 1);
+  if (!out) return NULL;
   if (n) memcpy(out, data, n);
   *len = n;
   return out;
 }
 
+/* Volatile stores: the compiler keeps the wipe before free. */
+static void
+wipe (uint8_t *p, size_t n) {
+  volatile uint8_t *v = p;
+  while (n--) *v++ = 0;
+}
+
 static void
 read_config (js_env_t *env, js_value_t *obj, js_value_t *plain, vss_work_t *w) {
-  const char *names[5] = {"serverUrl", "storeId", "signingKey", "fingerprint", "network"};
-  VssSlice *slices[5] = {&w->config.server_url, &w->config.store_id, &w->config.signing_key, &w->config.fingerprint, &w->config.network};
+  const char *names[6] = {"serverUrl", "storeId", "signingKey", "encryptionKey", "fingerprint", "network"};
+  VssSlice *slices[6] = {&w->config.server_url, &w->config.store_id, &w->config.signing_key, &w->config.encryption_key, &w->config.fingerprint, &w->config.network};
   /* A slice that is not set stays null, and the library refuses it. */
   bool is_object;
   js_is_object(env, obj, &is_object);
   if (!is_object) return;
-  for (int i = 0; i < 5; i++) {
+  for (int i = 0; i < 6; i++) {
     js_value_t *v;
     if (js_get_named_property(env, obj, names[i], &v) != 0) {
       js_value_t *error;
@@ -85,7 +94,7 @@ read_config (js_env_t *env, js_value_t *obj, js_value_t *plain, vss_work_t *w) {
       return;
     }
     size_t len;
-    w->parts[i] = i == 2 ? copy_bytes(env, v, &len) : copy_text(env, v, &len);
+    w->parts[i] = (i == 2 || i == 3) ? copy_bytes(env, v, &len, 32) : copy_text(env, v, &len);
     slices[i]->ptr = w->parts[i];
     slices[i]->len = len;
   }
@@ -97,8 +106,8 @@ read_config (js_env_t *env, js_value_t *obj, js_value_t *plain, vss_work_t *w) {
 
 static void
 free_work (vss_work_t *w) {
-  for (int i = 0; i < 5; i++) {
-    if (i == 2 && w->parts[i]) memset(w->parts[i], 0, w->config.signing_key.len);
+  for (int i = 0; i < 6; i++) {
+    if ((i == 2 || i == 3) && w->parts[i]) wipe(w->parts[i], 32);
     free(w->parts[i]);
   }
   free(w->attempts);
@@ -304,7 +313,7 @@ addon_prepare (js_env_t *env, js_callback_info_t *info) {
   /* -1 is refused by the library. NaN fails each comparison. */
   bool exact = known >= 0 && known <= (double) MAX_SAFE_INTEGER && known == (double) (int64_t) known;
   w->known = exact ? (int64_t) known : -1;
-  w->attempts = copy_bytes(env, argv[2], &w->attempts_len);
+  w->attempts = copy_bytes(env, argv[2], &w->attempts_len, 0);
   w->path = copy_text(env, argv[3], &w->path_len);
   queue(env, w, argv[4]);
   return NULL;

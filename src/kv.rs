@@ -62,6 +62,10 @@ pub trait KvStore {
     fn version<'a>(&'a self, namespace: &'a str, key: &'a str) -> StoreFuture<'a, Option<i64>> {
         Box::pin(async move { Ok(self.read(namespace, key).await?.map(|v| v.version)) })
     }
+    /// Return the SHA-256 of the key that signs the requests of this store. A store that
+    /// forwards to another store returns that store's answer. A store that signs nothing
+    /// returns `None`.
+    fn signing_key_digest(&self) -> Option<[u8; 32]>;
 }
 
 /// Accept a new version only when it is greater than the expected one and at most
