@@ -32,6 +32,8 @@ No feature is on by default.
 
 `KvStore` is a versioned key-value store. A version is 1 or more. `read` of an absent key is `None`. A write with no expected version only creates. A write or remove at a version other than the stored one is `Conflict`. A remove with no version accepts an absent key. `version` reads only the version of a key. By default it reads the value. `VssStore` lists key versions under the key, 100 per page, and takes only the exact key. It asks for the next page only after a full page, because servers sort differently. It reads a key that holds `\`, `_` or `%`: some servers match a prefix with LIKE and some literally, so no escape is right on both. Network names do not hold these characters.
 
+`signing_key_digest` returns the SHA-256 of the key that signs the requests of the store, or `None` when the store signs nothing. Each store must implement it. A store that forwards to another store returns that store's answer.
+
 `VssStore` implements `KvStore` over a VSS server. It signs each request with SigsAuth (`auth_token`). `with_timeouts` sets the `Timeouts` and `with_list_page_size` sets the list page size. A custom transport implements `HttpTransport`.
 
 `VssStore` sends only to an `https` URL, or to `http` on a loopback host: `localhost`, `127.0.0.0/8` or `[::1]`. `allow_plain_http` allows `http` to any host. Use it only for a test host, such as `10.0.2.2` in the Android emulator. Any other URL gives `InvalidRequest`, and nothing is sent. `NativeTransport` sends a plain `http` request direct, never through a proxy. A SigsAuth token signs only the pubkey and the time. The server accepts it for about 24 hours, for every store of that pubkey. An observer of one plain request can read, overwrite and delete the backups for that time.
@@ -67,6 +69,14 @@ On wasm32, use `FetchTransport` and `await` the futures.
 
 ## Backup layer (feature `backup`)
 
+### Two keys
+
+- The signing key signs every request (SigsAuth). Its pubkey selects the store partition.
+- The encryption key seals and opens the backups. A holder of the signing key alone cannot open a backup.
+- The caller derives the two keys independently, for example on two separate derivation paths. The crate never derives one from the other.
+- `Backup` refuses an encryption key that its store signs with. The result is `InvalidRequest`, and nothing is sent. It compares SHA-256 digests (`KvStore::signing_key_digest`), so the store never receives the encryption key.
+- A new encryption key does not open the earlier backups.
+
 ### Blob v1
 
 ```text
@@ -74,7 +84,7 @@ On wasm32, use `FetchTransport` and `await` the futures.
 plaintext = u8 len(fingerprint) ‖ fingerprint ‖ payload
 ```
 
-- The key is HKDF-SHA256 over the salt and the 32-byte signing secret, with the info `rgb-lib-vss-backup-encryption-v1`.
+- The key is HKDF-SHA256 over the salt and the caller's 32-byte encryption key, with the info `rgb-lib-vss-backup-encryption-v1`.
 - XChaCha20-Poly1305 seals 239-byte blocks into 255 bytes. The block nonce is `nonce19 ‖ u32 BE index ‖ last flag`. The final block is always present.
 - The AEAD binds the fingerprint and the payload. It does not bind the location or the version.
 - The salt is the blob id.
@@ -140,12 +150,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         secret,
         NativeTransport::new()?,
     );
+    let encryption_key = [9u8; 32]; // Derive it apart from the signing key.
     let fingerprint = "73c5da0a";
     let backup = Backup {
         store: &store,
         key: backup_key(fingerprint, "regtest"),
         fingerprint,
-        secret: &secret,
+        encryption_key: &encryption_key,
     };
     let path = "backup-state.json";
 
@@ -181,6 +192,7 @@ void      vss_free(VssReply *r);
 - Call the library from a worker thread. Each call blocks until it is done.
 - Bad input returns 6 and sends nothing. A second `vss_commit` of one preparation returns 6.
 - `vss_free` frees any reply and clears secret buffers.
+- `VssConfig.encryption_key` (32 bytes) seals and opens the backup, and `signing_key` (32 bytes) signs the requests. A missing key, a key that is not 32 bytes, or two equal keys makes each call return 6, and nothing is sent. In Bare the keys are `encryptionKey` and `signingKey`, each a 32-byte `Uint8Array`. On such a config, `target` resolves to `null`, and `read`, `prepare` and `version` resolve to code 6.
 - `VssConfig.allow_plain_http` set to 1 allows `http://` to any host, as `allow_plain_http` does in Rust. In Bare it is an own property `allowPlainHttp: true`. Without it, `http://` to a host that is not loopback returns 6, and nothing is sent.
 - `vss_stored_version` reads only the version and downloads no backup, unless the network holds `\`, `_` or `%`. Code 1: no backup.
 
