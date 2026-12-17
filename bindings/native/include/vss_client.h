@@ -24,6 +24,8 @@ VssReply *vss_prepare(const VssConfig *c, int64_t known, VssSlice attempts, VssS
 VssReply *vss_commit(VssReply *prepared);
 /* version; writes the opened payload to out_path when set, else data holds it. */
 VssReply *vss_read(const VssConfig *c, VssSlice out_path);
+/* Stored version; code 1 when absent. Downloads no backup. */
+VssReply *vss_stored_version(const VssConfig *c);
 /* 0 ok, 1 not found, 2 conflict, 3 auth, 4 network, 5 invalid backup, 6 other */
 int32_t vss_code(const VssReply *r);
 int64_t vss_version(const VssReply *r);

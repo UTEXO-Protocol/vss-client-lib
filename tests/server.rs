@@ -6,6 +6,7 @@ mod common;
 
 use common::{FP, backup, upload};
 use serde_json::Value;
+use std::cell::RefCell;
 use vss_client_lib::backup::*;
 use vss_client_lib::*;
 
@@ -28,12 +29,34 @@ fn store() -> (VssStore<NativeTransport>, SecretKey) {
     (store_for("store", secret), secret)
 }
 
+/// Records the endpoint of each request.
+struct Counted(NativeTransport, RefCell<Vec<String>>);
+
+impl HttpTransport for &Counted {
+    fn post(&self, request: HttpRequest) -> StoreFuture<'_, HttpResponse> {
+        let endpoint = request.url.rsplit('/').next().unwrap_or_default();
+        self.1.borrow_mut().push(endpoint.to_string());
+        self.0.post(request)
+    }
+    fn unix_secs(&self) -> Result<u64, Error> {
+        self.0.unix_secs()
+    }
+}
+
 #[test]
 #[ignore = "needs the tests/server stack"]
 fn payloads_round_trip() {
-    let (s, secret) = store();
+    let (_, secret) = store();
+    let counted = Counted(NativeTransport::new().unwrap(), RefCell::default());
+    let s = VssStore::new(URL.into(), "store".into(), secret, &counted);
     let b = backup(&s, &secret, "regtest");
     let mut state = TargetState::default();
+    // A longer key is not the backup. The miss is one request.
+    let longer = backup(&s, &secret, "regtest2");
+    upload(&longer, b"p", &mut TargetState::default()).unwrap();
+    counted.1.take();
+    assert_eq!(block_on(b.version()).unwrap(), None);
+    assert_eq!(counted.1.take(), ["listKeyVersions"]);
     for (len, version) in [0, 1, 238, 239, 240, 478, 600, 1024 * 1024]
         .into_iter()
         .zip(1..)
@@ -42,6 +65,9 @@ fn payloads_round_trip() {
         getrandom::getrandom(&mut payload).unwrap();
         assert_eq!(upload(&b, &payload, &mut state).unwrap(), version);
         assert_eq!(block_on(b.download()).unwrap().unwrap(), (payload, version));
+        counted.1.take();
+        assert_eq!(block_on(b.version()).unwrap(), Some(version));
+        assert_eq!(counted.1.take(), ["listKeyVersions"]);
     }
 }
 
@@ -96,6 +122,13 @@ fn keys_list_and_remove_independently() {
     block_on(s.remove("ns", "a", None)).unwrap();
     block_on(s.remove("ns", "a", None)).unwrap();
     assert!(block_on(s.list("ns")).unwrap().is_empty());
+    // `\`, `_` and `%` are literal in a key.
+    for key in ["reg\\test", "reg_test", "reg%test"] {
+        block_on(s.write("ns", key, b"x".to_vec(), None)).unwrap();
+    }
+    for key in ["reg\\test", "reg_test", "reg%test"] {
+        assert_eq!(block_on(s.version("ns", key)).unwrap(), Some(1), "{key}");
+    }
 }
 
 #[test]

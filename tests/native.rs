@@ -4,8 +4,6 @@
 #[path = "common/socket.rs"]
 mod socket;
 
-use std::sync::atomic::Ordering;
-
 use vss_client_lib::*;
 
 fn store(url: String) -> VssStore<NativeTransport> {
@@ -29,8 +27,8 @@ fn redirect_is_not_followed() {
         matches!(e, Error::InvalidResponse { status: 307, .. }),
         "{e}"
     );
-    assert_eq!(count.load(Ordering::SeqCst), 1);
-    assert_eq!(target_count.load(Ordering::SeqCst), 0);
+    assert_eq!(count.lock().unwrap().len(), 1);
+    assert_eq!(target_count.lock().unwrap().len(), 0);
 }
 
 #[test]

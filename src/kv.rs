@@ -58,6 +58,10 @@ pub trait KvStore {
     ) -> StoreFuture<'a, ()>;
     /// List the keys of a namespace.
     fn list<'a>(&'a self, namespace: &'a str) -> StoreFuture<'a, Vec<String>>;
+    /// Read the version of a key. The default reads the value.
+    fn version<'a>(&'a self, namespace: &'a str, key: &'a str) -> StoreFuture<'a, Option<i64>> {
+        Box::pin(async move { Ok(self.read(namespace, key).await?.map(|v| v.version)) })
+    }
 }
 
 /// Accept a new version only when it is greater than the expected one and at most

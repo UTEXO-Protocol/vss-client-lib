@@ -140,6 +140,7 @@ async function plainHttp () {
   ]
   for (const c of refused) {
     assert.equal((await vss.read(c, '')).code, 6)
+    assert.equal((await vss.version(c)).code, 6)
     const p = await vss.prepare(c, 0, new Uint8Array(0), archive)
     assert.equal(p.code, 0)
     assert.equal((await vss.commit(p.handle)).code, 6)
@@ -154,6 +155,23 @@ async function plainHttp () {
   await vss.read({ ...remote, allowPlainHttp: true }, '')
   assert.equal(connections, 1)
   server.close()
+}
+
+// A config that cannot be read gives 6 and sends nothing.
+async function invalidConfig () {
+  let sent = 0
+  const server = tcp.createServer((socket) => {
+    sent++
+    socket.destroy()
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const throwing = { ...config, serverUrl: `http://127.0.0.1:${server.address().port}/vss` }
+  Object.defineProperty(throwing, 'network', { get () { throw new Error('no network') } })
+  for (const bad of [undefined, null, 'config', {}, throwing]) {
+    assert.equal((await vss.version(bad)).code, 6)
+  }
+  server.close()
+  assert.equal(sent, 0)
 }
 
 async function main () {
@@ -172,6 +190,11 @@ async function main () {
     assert.deepStrictEqual([bad.code, bad.handle], [6, undefined], String(known))
   }
   await inexactVersion()
+  await invalidConfig()
+
+  // The key is fresh, so no backup is stored.
+  const none = await vss.version(config)
+  assert.deepStrictEqual([none.code, none.version, none.data.length], [1, 0, 0])
 
   // A 1 MiB archive backs up and reads back byte for byte.
   let p = await vss.prepare(config, 0, new Uint8Array(0), archive)
@@ -191,6 +214,8 @@ async function main () {
   await vss.release(again.handle)
   const r = await vss.read(config, out)
   assert.deepStrictEqual([r.code, r.version], [0, 1])
+  const stored = await vss.version(config)
+  assert.deepStrictEqual([stored.code, stored.version, stored.data.length], [0, r.version, 0])
   assert.ok(fs.readFileSync(out).equals(payload))
   // An outPath with a NUL is refused, and nothing is created.
   const names = dir + '/names'

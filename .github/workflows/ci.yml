@@ -26,7 +26,7 @@ jobs:
           test "$(grep -c '^```c$' README.md)" = 1
           c=$(sed -n '/^```c$/,/^```$/p' README.md | sed '1d;$d')
           { echo '#include "vss_client.h"'; echo "$c"; } | cc -x c -std=c11 -Wall -Werror -fsyntax-only -I bindings/native/include -
-          diff <(grep -oE 'vss_[a-z]+\(' <<<"$c" | sort -u) <(grep -oE 'vss_[a-z]+\(' bindings/native/include/vss_client.h | sort -u)
+          diff <(grep -oE 'vss_[a-z_]+\(' <<<"$c" | sort -u) <(grep -oE 'vss_[a-z_]+\(' bindings/native/include/vss_client.h | sort -u)
 
   test:
     runs-on: ubuntu-latest

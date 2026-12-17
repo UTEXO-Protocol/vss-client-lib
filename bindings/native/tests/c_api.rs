@@ -6,13 +6,15 @@ mod socket;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::ptr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use prost::Message;
 use vss_client::*;
 use vss_client_lib::backup::{blob_id, seal};
-use vss_client_lib::proto::{ErrorCode, ErrorResponse, GetObjectResponse, KeyValue};
+use vss_client_lib::proto::{
+    ErrorCode, ErrorResponse, GetObjectResponse, KeyValue, ListKeyVersionsResponse,
+};
 use vss_client_lib::{MAX_VERSION, SecretKey};
 
 fn slice(b: &[u8]) -> VssSlice {
@@ -88,6 +90,10 @@ fn read(c: *const VssConfig, out: VssSlice) -> (i32, i64, Vec<u8>) {
     take(unsafe { vss_read(c, out) })
 }
 
+fn stored(c: *const VssConfig) -> (i32, i64, Vec<u8>) {
+    take(unsafe { vss_stored_version(c) })
+}
+
 fn prepare(c: &VssConfig, known: i64, attempts: &[u8], path: VssSlice) -> *mut VssReply {
     unsafe { vss_prepare(c, known, slice(attempts), path) }
 }
@@ -96,8 +102,8 @@ fn commit(r: *mut VssReply) -> (i32, i64, Vec<u8>) {
     take(unsafe { vss_commit(r) })
 }
 
-/// Answer every request with `status` and `body`. Count the requests.
-fn serve(status: u16, body: Vec<u8>) -> (String, Arc<AtomicUsize>) {
+/// Answer every request with `status` and `body`. Record the request lines.
+fn serve(status: u16, body: Vec<u8>) -> (String, Arc<Mutex<Vec<String>>>) {
     let mut reply = format!(
         "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
@@ -125,6 +131,21 @@ fn object(value: Vec<u8>, version: i64) -> Vec<u8> {
     GetObjectResponse { value: Some(kv) }.encode_to_vec()
 }
 
+/// A `listKeyVersions` page of keys under `backup/wallet/73c5da0a/`.
+fn listed(entries: &[(&str, i64)], token: &str) -> Vec<u8> {
+    let key_versions = entries.iter().map(|(name, version)| KeyValue {
+        key: format!("backup/wallet/73c5da0a/{name}"),
+        version: *version,
+        value: vec![],
+    });
+    ListKeyVersionsResponse {
+        key_versions: key_versions.collect(),
+        next_page_token: Some(token.into()),
+        global_version: None,
+    }
+    .encode_to_vec()
+}
+
 fn archive(name: &str, len: usize) -> String {
     let path = format!("{}/{name}", env!("CARGO_TARGET_TMPDIR"));
     let data: Vec<u8> = (0..len).map(|i| (i * 31 % 256) as u8).collect();
@@ -139,6 +160,7 @@ fn refused_inputs_return_6() {
     let path = archive("refused", 10);
     assert_eq!(target(ptr::null()).0, 6);
     assert_eq!(read(ptr::null(), empty).0, 6);
+    assert_eq!(stored(ptr::null()).0, 6);
     assert_eq!(commit(ptr::null_mut()).0, 6);
     let c = config("http://127.0.0.1:1", &key);
     assert_eq!(
@@ -186,8 +208,9 @@ fn null_config_slice_sends_nothing() {
             &mut c.network,
         ][field] = null;
         assert_eq!(read(&c, slice(b"")).0, 6, "field {field}");
+        assert_eq!(stored(&c).0, 6, "field {field}");
     }
-    assert_eq!(requests.load(Ordering::SeqCst), 0);
+    assert_eq!(requests.lock().unwrap().len(), 0);
 }
 
 #[test]
@@ -206,6 +229,26 @@ fn read_codes() {
     ] {
         let (url, _) = serve(status, body);
         assert_eq!(read(&config(&url, &key), slice(b"")).0, code, "{status}");
+    }
+}
+
+#[test]
+fn stored_version_lists_one_key() {
+    let key = [5u8; 32];
+    let last = "backup/wallet/73c5da0a/regtest2";
+    for (entries, token, want) in [
+        (&[("regtest", 4), ("regtest2", 9)][..], last, (0, 4)),
+        (&[("regtest2", 9)], last, (1, 0)),
+        (&[], "", (1, 0)),
+        (&[("regtest", MAX_VERSION + 1)], "", (6, 0)),
+    ] {
+        let (url, lines) = serve(200, listed(entries, token));
+        let (code, version, _) = stored(&config(&url, &key));
+        assert_eq!((code, version), want);
+        assert_eq!(
+            *lines.lock().unwrap(),
+            ["POST /vss/listKeyVersions HTTP/1.1"]
+        );
     }
 }
 
@@ -248,6 +291,7 @@ fn plain_http_returns_6_and_sends_nothing() {
     let key = [5u8; 32];
     let mut c = config(&remote, &key);
     assert_eq!(read(&c, slice(b"")).0, 6);
+    assert_eq!(stored(&c).0, 6);
     let path = archive("plain", 10);
     let prepared = prepare(&c, 0, &[], slice(path.as_bytes()));
     assert_eq!(unsafe { vss_code(prepared) }, 0);
@@ -257,10 +301,10 @@ fn plain_http_returns_6_and_sends_nothing() {
         c.allow_plain_http = flag;
         assert_eq!(read(&c, slice(b"")).0, 6, "flag {flag}");
     }
-    assert_eq!(requests.load(Ordering::SeqCst), 0);
+    assert_eq!(requests.lock().unwrap().len(), 0);
     c.allow_plain_http = 1;
     assert_eq!(read(&c, slice(b"")).0, 1);
-    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    assert_eq!(requests.lock().unwrap().len(), 1);
 }
 
 #[test]
@@ -276,9 +320,9 @@ fn second_commit_returns_6_and_sends_nothing() {
     assert_eq!(code, 4);
     let message = String::from_utf8(message).unwrap();
     assert!(!message.contains("s3cr3t"), "{message}");
-    assert_eq!(accepted.load(Ordering::SeqCst), 1);
+    assert_eq!(accepted.lock().unwrap().len(), 1);
     assert_eq!(commit(prepared).0, 6);
-    assert_eq!(accepted.load(Ordering::SeqCst), 1);
+    assert_eq!(accepted.lock().unwrap().len(), 1);
     unsafe { vss_free(prepared) };
 }
 
@@ -290,6 +334,12 @@ fn smoke_backs_up_and_reads_1_mib() {
     key[31] = 1;
     let c = config("http://127.0.0.1:8080/vss", &key);
     let path = archive("smoke", 1024 * 1024);
+    let mut sibling = config("http://127.0.0.1:8080/vss", &key);
+    sibling.network = slice(b"regtest2");
+    let prepared = prepare(&sibling, 0, &[], slice(path.as_bytes()));
+    assert_eq!(commit(prepared).0, 0);
+    unsafe { vss_free(prepared) };
+    assert_eq!(stored(&c), (1, 0, vec![]));
     assert_eq!(read(&c, slice(b"")).0, 1);
     let prepared = prepare(&c, 0, &[], slice(path.as_bytes()));
     assert_eq!(unsafe { vss_code(prepared) }, 0);
@@ -298,5 +348,6 @@ fn smoke_backs_up_and_reads_1_mib() {
     let out = format!("{}/smoke.out", env!("CARGO_TARGET_TMPDIR"));
     let (code, version, _) = read(&c, slice(out.as_bytes()));
     assert_eq!((code, version), (0, 1));
+    assert_eq!(stored(&c), (0, 1, vec![]));
     assert_eq!(std::fs::read(&out).unwrap(), std::fs::read(&path).unwrap());
 }

@@ -27,3 +27,6 @@ exports.release = (handle) => new Promise((resolve) => binding.release(handle, r
 // Resolves { code, version }. Writes the payload to outPath.
 exports.read = (config, outPath) =>
   new Promise((resolve) => binding.read(config, outPath, resolve, plain(config)))
+
+// Resolves { code, version, data }. Code 1: no backup. Downloads no backup.
+exports.version = (config) => new Promise((resolve) => binding.version(config, resolve, plain(config)))

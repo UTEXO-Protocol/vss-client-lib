@@ -274,6 +274,12 @@ fn custom_store_at_max_version() {
         commit(&store, Some(MAX_VERSION - 1)),
         Err(Error::InvalidResponse { .. })
     ));
+    // A store with no `version` method reads the value.
+    for version in [1, MAX_VERSION] {
+        let store = Stuck(version, Cell::new(0));
+        let got = block_on(backup(&store, &secret(), "regtest").version());
+        assert_eq!(got.unwrap(), Some(version));
+    }
     // A stored version outside 1..=MAX_VERSION is refused.
     for version in [0, MAX_VERSION + 1] {
         let store = Stuck(version, Cell::new(0));

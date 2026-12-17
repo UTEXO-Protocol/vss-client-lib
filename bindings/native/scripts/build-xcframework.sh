@@ -7,7 +7,7 @@ rm -rf "$OUT" && mkdir -p "$OUT" "$ROOT/dist"
 cd "$ROOT"
 export IPHONEOS_DEPLOYMENT_TARGET=13.0
 # The header names each export. Each name gets the Mach-O _ prefix. A cargo cdylib also exports symbols of secp256k1.
-SYMS=$(grep -oE 'vss_[a-z]+\(' bindings/native/include/vss_client.h | tr -d '(' | sort -u | sed 's/^/_/')
+SYMS=$(grep -oE 'vss_[a-z_]+\(' bindings/native/include/vss_client.h | tr -d '(' | sort -u | sed 's/^/_/')
 EXPORTS=$(for s in $SYMS; do printf ' -Wl,-u,%s -Wl,-exported_symbol,%s' "$s" "$s"; done)
 # Build the static library of $3 and link it for the SDK $1 and the clang target $2.
 link() {
