@@ -122,9 +122,44 @@ async function inexactVersion () {
   assert.deepStrictEqual(fs.readdirSync(dir + '/inexact'), ['out.part'])
 }
 
+// A non-loopback http URL is refused and sends nothing, unless allowPlainHttp is an own true.
+async function plainHttp () {
+  let connections = 0
+  const server = tcp.createServer((socket) => {
+    connections++
+    socket.once('data', () => socket.end('HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'))
+  })
+  await new Promise((resolve) => server.listen(0, '0.0.0.0', resolve))
+  const remote = { ...config, serverUrl: `http://0.0.0.0:${server.address().port}/vss` }
+  let calls = 0
+  const refused = [
+    remote,
+    ...[false, 1, 'true'].map((allowPlainHttp) => ({ ...remote, allowPlainHttp })),
+    Object.assign(Object.create({ allowPlainHttp: true }), remote),
+    Object.defineProperty({ ...remote }, 'allowPlainHttp', { get () { calls++; return true } })
+  ]
+  for (const c of refused) {
+    assert.equal((await vss.read(c, '')).code, 6)
+    const p = await vss.prepare(c, 0, new Uint8Array(0), archive)
+    assert.equal(p.code, 0)
+    assert.equal((await vss.commit(p.handle)).code, 6)
+  }
+  // A getter descriptor inherits this value.
+  Object.prototype.value = true // eslint-disable-line no-extend-native
+  const polluted = vss.read(refused.at(-1), '')
+  delete Object.prototype.value
+  assert.equal((await polluted).code, 6)
+  assert.equal(calls, 0)
+  assert.equal(connections, 0)
+  await vss.read({ ...remote, allowPlainHttp: true }, '')
+  assert.equal(connections, 1)
+  server.close()
+}
+
 async function main () {
   const payload = new Uint8Array(1024 * 1024).map((_, i) => (i * 31) % 256)
   fs.writeFileSync(archive, payload)
+  await plainHttp()
   await offLoop()
   // A signing key is a Uint8Array of 32 bytes. 16 or 32 elements of 2 bytes are not one.
   for (const signingKey of [key.subarray(0, 31), new Uint16Array(32).fill(0x0909), 'k'.repeat(32)]) {
