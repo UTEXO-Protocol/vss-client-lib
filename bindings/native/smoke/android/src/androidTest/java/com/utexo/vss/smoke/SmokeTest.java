@@ -29,9 +29,10 @@ public class SmokeTest {
         public static class ByValue extends Slice implements Structure.ByValue {}
     }
 
-    @Structure.FieldOrder({"serverUrl", "storeId", "signingKey", "fingerprint", "network"})
+    @Structure.FieldOrder({"serverUrl", "storeId", "signingKey", "fingerprint", "network", "allowPlainHttp"})
     public static class Config extends Structure {
         public Slice.ByValue serverUrl, storeId, signingKey, fingerprint, network;
+        public byte allowPlainHttp;
     }
 
     public interface Vss extends Library {
@@ -74,6 +75,7 @@ public class SmokeTest {
         c.signingKey = slice(key);
         c.fingerprint = text("73c5da0a");
         c.network = text("regtest");
+        c.allowPlainHttp = 1;
 
         Pointer prepared = vss.vss_prepare(c, 0, slice(new byte[0]), text(archive.getPath()));
         assertEquals(0, vss.vss_code(prepared));

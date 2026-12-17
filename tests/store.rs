@@ -55,7 +55,7 @@ fn key() -> SecretKey {
 }
 
 fn store(rec: &Recorder) -> VssStore<&Recorder> {
-    VssStore::new("http://vss.test/vss/".into(), "store".into(), key(), rec)
+    VssStore::new("https://vss.test/vss/".into(), "store".into(), key(), rec)
 }
 
 fn kv(key: &str, version: i64, value: impl Into<Vec<u8>>) -> KeyValue {
@@ -114,7 +114,7 @@ fn requests_and_headers() {
         serde_json::from_str(include_str!("fixtures/wasm/requests.json")).unwrap();
     assert_eq!(sent.len(), SENT.len());
     for (r, (endpoint, name)) in sent.iter().zip(SENT) {
-        assert_eq!(r.url, format!("http://vss.test/vss/{endpoint}"));
+        assert_eq!(r.url, format!("https://vss.test/vss/{endpoint}"));
         if let Some(name) = name {
             let want = hex::decode(fixtures[name].as_str().unwrap()).unwrap();
             assert_eq!(r.body, want, "{name}");
@@ -341,4 +341,71 @@ fn timeouts() {
     assert_eq!(sent[1].timeout, Duration::from_secs(10));
     assert_eq!(sent[2].timeout, Duration::from_secs(60));
     assert_eq!(Timeouts::default().read, Duration::from_secs(300));
+}
+
+#[test]
+fn plain_http_is_refused_before_sending() {
+    let rec = Recorder::default();
+    let at = |url: &str| VssStore::new(url.into(), "store".into(), key(), &rec);
+    let refused = [
+        "http://vss.test/vss",
+        "HTTP://vss.test/vss",
+        "http://10.0.2.2:8080/vss",
+        "http://0.0.0.0/vss",
+        "http://127.0.0.1.example.com/vss",
+        "http://localhost.evil/vss",
+        "http://evil.test\\@127.0.0.1/vss",
+        "http://127.0.0.1:8080@evil.test/vss",
+        "http://[::1]@evil.test/vss",
+        "http://[::ffff:127.0.0.1]/vss",
+        "http://localhost./vss",
+        "http://local host/vss",
+        "http:/127.0.0.1/vss",
+        "ws://localhost/vss",
+        "vss.test/vss",
+    ];
+    let stores = refused
+        .iter()
+        .map(|url| at(url))
+        .chain([at("ftp://vss.test/vss").allow_plain_http()]);
+    for s in stores {
+        for r in [
+            block_on(s.read("backup", "k")).map(|_| ()),
+            block_on(s.write("backup", "k", vec![], None)).map(|_| ()),
+            block_on(s.remove("backup", "k", Some(1))),
+            block_on(s.remove("backup", "k", None)),
+            block_on(s.list("backup")).map(|_| ()),
+        ] {
+            let e = r.unwrap_err();
+            assert!(matches!(e, Error::InvalidRequest { .. }), "{e}");
+            assert!(!e.to_string().contains("vss.test"), "{e}");
+        }
+    }
+    assert!(rec.sent.borrow().is_empty());
+}
+
+#[test]
+fn loopback_https_and_opt_in_are_sent() {
+    let rec = Recorder::default();
+    let at = |url: &str| VssStore::new(url.into(), "store".into(), key(), &rec);
+    let allowed = [
+        "http://localhost/vss",
+        "http://LocalHost:8080/vss",
+        "http://127.0.0.1:8080/vss",
+        "http://127.255.0.9/vss",
+        "http://[::1]:8080/vss",
+        "http://u:p@127.0.0.1/vss",
+        "https://vss.test/vss",
+        "HTTPS://vss.test/vss",
+        "https:vss.test/vss",
+    ]
+    .map(|url| (url, at(url)));
+    let opted = ["http://vss.test/vss", "HTTP://10.0.2.2:8080/vss"]
+        .map(|url| (url, at(url).allow_plain_http()));
+    for (url, s) in allowed.into_iter().chain(opted) {
+        rec.reply(200, vec![]);
+        block_on(s.remove("backup", "k", None)).unwrap();
+        let sent = rec.sent.borrow();
+        assert_eq!(sent.last().unwrap().url, format!("{url}/deleteObject"));
+    }
 }

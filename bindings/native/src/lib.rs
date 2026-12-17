@@ -21,6 +21,7 @@ pub struct VssConfig {
     pub signing_key: VssSlice,
     pub fingerprint: VssSlice,
     pub network: VssSlice,
+    pub allow_plain_http: u8,
 }
 
 const OK: i32 = 0;
@@ -95,8 +96,12 @@ unsafe fn owner(c: *const VssConfig) -> Option<Owner> {
         let (url, store_id) = (text(c.server_url)?, text(c.store_id)?);
         let (fingerprint, network) = (text(c.fingerprint)?, text(c.network)?);
         let transport = NativeTransport::new().ok()?;
+        let mut store = VssStore::new(url.clone(), store_id.clone(), secret, transport);
+        if c.allow_plain_http == 1 {
+            store = store.allow_plain_http();
+        }
         Some(Owner {
-            store: VssStore::new(url.clone(), store_id.clone(), secret, transport),
+            store,
             key: backup_key(&fingerprint, &network),
             fingerprint,
             url,

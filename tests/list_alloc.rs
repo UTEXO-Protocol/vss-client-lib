@@ -40,7 +40,7 @@ fn empty_entries_page_allocates_little() {
     let body = [0x0a, 0x00].repeat(MAX_LIST_RESPONSE / 2);
     let secret = SecretKey::from_slice(&[1; 32]).unwrap();
     let store = VssStore::new(
-        "http://x".into(),
+        "https://x".into(),
         "s".into(),
         secret,
         OnePage(RefCell::new(Some(body))),

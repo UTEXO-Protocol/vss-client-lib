@@ -55,6 +55,7 @@ pub struct VssStore<T: HttpTransport> {
     transport: T,
     timeouts: Timeouts,
     page_size: Option<i32>,
+    plain_http: bool,
 }
 
 /// Return the object key `namespace/key`, or refuse it.
@@ -93,6 +94,7 @@ impl<T: HttpTransport> VssStore<T> {
             transport,
             timeouts: Timeouts::default(),
             page_size: None,
+            plain_http: false,
         }
     }
 
@@ -106,10 +108,38 @@ impl<T: HttpTransport> VssStore<T> {
         self
     }
 
+    /// Allow plain HTTP to any host. Use it only for a test host.
+    pub fn allow_plain_http(mut self) -> Self {
+        self.plain_http = true;
+        self
+    }
+
     async fn post(&self, endpoint: &str, body: Vec<u8>, timeout: Duration, max: usize) -> Reply {
+        let url = format!("{}/{endpoint}", self.url.trim_end_matches('/'));
+        let allowed = url::Url::parse(&url).is_ok_and(|u| match u.scheme() {
+            "https" => true,
+            "http" => {
+                // Without "//", fetch resolves the URL against the page URL.
+                url.get(..7)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+                    && (self.plain_http
+                        || match u.host() {
+                            Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+                            Some(url::Host::Ipv4(a)) => a.is_loopback(),
+                            Some(url::Host::Ipv6(a)) => a.is_loopback(),
+                            None => false,
+                        })
+            }
+            _ => false,
+        });
+        if !allowed {
+            // The URL can hold a credential.
+            return Err(Error::InvalidRequest {
+                details: "server URL is not https and not loopback".into(),
+            });
+        }
         let authorization = auth_token(&self.secret, self.transport.unix_secs()?);
         let token = authorization.clone();
-        let url = format!("{}/{endpoint}", self.url.trim_end_matches('/'));
         let request = HttpRequest {
             url,
             authorization,

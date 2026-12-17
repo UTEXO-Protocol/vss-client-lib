@@ -122,7 +122,7 @@ fn commit(store: &Stuck, known: Option<i64>) -> Result<i64, Error> {
 
 fn setup(server: &Server) -> (TargetState, Backup<'_>) {
     let s = Box::leak(Box::new(secret()));
-    let store = VssStore::new("http://vss.test/vss".into(), "store".into(), *s, server);
+    let store = VssStore::new("https://vss.test/vss".into(), "store".into(), *s, server);
     let b = backup(Box::leak(Box::new(store)), s, "regtest");
     let mut state = TargetState::default();
     assert_eq!(upload(&b, b"p1", &mut state).unwrap(), 1);
@@ -393,6 +393,20 @@ fn foreign_value_and_stale_writers_conflict() {
         }
     );
     assert_eq!(mem.writes.get(), writes + 2);
+}
+
+#[test]
+fn plain_http_backup_sends_nothing() {
+    let mem = Server::default();
+    // Any post fails with a Network error.
+    mem.offline.set(true);
+    let secret = secret();
+    let store = VssStore::new("http://vss.test/vss".into(), "store".into(), secret, &mem);
+    let b = backup(&store, &secret, "regtest");
+    assert!(matches!(
+        block_on(b.version()),
+        Err(Error::InvalidRequest { .. })
+    ));
 }
 
 #[test]

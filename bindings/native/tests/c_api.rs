@@ -29,6 +29,7 @@ fn config<'a>(url: &'a str, key: &'a [u8]) -> VssConfig {
         signing_key: slice(key),
         fingerprint: slice(b"73c5da0a"),
         network: slice(b"regtest"),
+        allow_plain_http: 0,
     }
 }
 
@@ -238,6 +239,28 @@ fn prepare_returns_the_recovered_version() {
     assert_eq!((again.0, again.1), (0, 2));
     // With no output path the reply holds the payload.
     assert_eq!(read(&c, slice(b"")), (0, 2, b"p".to_vec()));
+}
+
+#[test]
+fn plain_http_returns_6_and_sends_nothing() {
+    let (url, requests) = serve(409, refusal(ErrorCode::NoSuchKeyException));
+    let remote = url.replace("127.0.0.1", "0.0.0.0");
+    let key = [5u8; 32];
+    let mut c = config(&remote, &key);
+    assert_eq!(read(&c, slice(b"")).0, 6);
+    let path = archive("plain", 10);
+    let prepared = prepare(&c, 0, &[], slice(path.as_bytes()));
+    assert_eq!(unsafe { vss_code(prepared) }, 0);
+    assert_eq!(commit(prepared).0, 6);
+    unsafe { vss_free(prepared) };
+    for flag in [2, 255] {
+        c.allow_plain_http = flag;
+        assert_eq!(read(&c, slice(b"")).0, 6, "flag {flag}");
+    }
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
+    c.allow_plain_http = 1;
+    assert_eq!(read(&c, slice(b"")).0, 1);
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
 }
 
 #[test]
