@@ -34,6 +34,8 @@ No feature is on by default.
 
 `VssStore` implements `KvStore` over a VSS server. It signs each request with SigsAuth (`auth_token`). `with_timeouts` sets the `Timeouts` and `with_list_page_size` sets the list page size. A custom transport implements `HttpTransport`.
 
+`VssStore` sends only to an `https` URL, or to `http` on a loopback host: `localhost`, `127.0.0.0/8` or `[::1]`. `allow_plain_http` allows `http` to any host. Use it only for a test host, such as `10.0.2.2` in the Android emulator. Any other URL gives `InvalidRequest`, and nothing is sent. `NativeTransport` sends a plain `http` request direct, never through a proxy. A SigsAuth token signs only the pubkey and the time. The server accepts it for about 24 hours, for every store of that pubkey. An observer of one plain request can read, overwrite and delete the backups for that time.
+
 Limits:
 
 - A value is at most 256 MiB (`MAX_BLOB_LEN`).
@@ -178,6 +180,7 @@ void      vss_free(VssReply *r);
 - Call the library from a worker thread. Each call blocks until it is done.
 - Bad input returns 6 and sends nothing. A second `vss_commit` of one preparation returns 6.
 - `vss_free` frees any reply and clears secret buffers.
+- `VssConfig.allow_plain_http` set to 1 allows `http://` to any host, as `allow_plain_http` does in Rust. In Bare it is an own property `allowPlainHttp: true`. Without it, `http://` to a host that is not loopback returns 6, and nothing is sent.
 
 `@utexo/vss-client-bare` gives the same calls as promises (`target`, `prepare`, `commit`, `release`, `read`) and runs each one on a worker thread.
 
