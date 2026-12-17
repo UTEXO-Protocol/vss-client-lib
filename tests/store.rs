@@ -510,12 +510,11 @@ fn backup_version_sends_one_list() {
     use vss_client_lib::backup::*;
     let rec = Recorder::default();
     let s = store(&rec);
-    let secret = key();
     let b = Backup {
         store: &s,
         key: backup_key("73c5da0a", "regtest"),
         fingerprint: "73c5da0a",
-        secret: &secret,
+        encryption_key: &[8; 32],
     };
     let full = format!("{BACKUP_NAMESPACE}/{}", b.key);
     let longer = format!("{full}2");

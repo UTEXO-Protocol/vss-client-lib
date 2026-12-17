@@ -4,12 +4,16 @@ use vss_client_lib::*;
 
 pub const FP: &str = "73c5da0a";
 
-pub fn backup<'a>(store: &'a dyn KvStore, secret: &'a SecretKey, network: &str) -> Backup<'a> {
+pub fn backup<'a>(
+    store: &'a dyn KvStore,
+    encryption_key: &'a [u8; 32],
+    network: &str,
+) -> Backup<'a> {
     Backup {
         store,
         key: backup_key(FP, network),
         fingerprint: FP,
-        secret,
+        encryption_key,
     }
 }
 

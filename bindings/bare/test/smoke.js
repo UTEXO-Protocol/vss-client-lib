@@ -9,7 +9,8 @@ const url = 'http://127.0.0.1:8080/vss'
 const key = new Uint8Array(32)
 key[0] = 9
 key.set(Array.from(String(Date.now()), Number), 1)
-const config = { serverUrl: url, storeId: 'bare', signingKey: key, fingerprint: '73c5da0a', network: 'regtest' }
+const enc = new Uint8Array(32).fill(7)
+const config = { serverUrl: url, storeId: 'bare', signingKey: key, encryptionKey: enc, fingerprint: '73c5da0a', network: 'regtest' }
 const dir = Bare.argv[2] || '.'
 const archive = dir + '/smoke.archive'
 const out = dir + '/smoke.out'
@@ -93,33 +94,48 @@ function varint (n) {
 }
 const field = (tag, bytes) => [tag, ...varint(bytes.length), ...bytes]
 
-// A getObject reply at a version that a JS number cannot hold. The fixture blob opens.
-async function inexactVersion () {
+// Only the encryption key opens the fixture blob. A refused key sends nothing.
+// A version that a JS number cannot hold is refused.
+async function fixtureBlob () {
   const blob = fs.readFileSync(__dirname + '/../../../tests/fixtures/wasm/blob.bin')
   const name = Array.from('backup/wallet/73c5da0a/Regtest', (c) => c.charCodeAt(0))
-  const kv = [...field(0x0a, name), 0x10, ...varint(9007199254740993n), ...field(0x1a, Array.from(blob))]
-  const body = new Uint8Array(field(0x12, kv))
+  let version = 1
+  let connections = 0
   const server = tcp.createServer((socket) => {
+    connections++
     socket.once('data', () => {
+      const kv = [...field(0x0a, name), 0x10, ...varint(version), ...field(0x1a, Array.from(blob))]
+      const body = new Uint8Array(field(0x12, kv))
       socket.write(`HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n`)
       socket.end(body)
     })
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const S = new Uint8Array(32).fill(0x42)
+  const captured = new Uint8Array(32).map((_, i) => i + 1)
+  const base = { serverUrl: `http://127.0.0.1:${server.address().port}/vss`, storeId: 's', signingKey: S, encryptionKey: captured, fingerprint: '73c5da0a', network: 'Regtest' }
+  const read = async (keys, out = '') => {
+    const r = await vss.read({ ...base, ...keys }, out)
+    return [r.code, r.version]
+  }
+  assert.deepStrictEqual(await read(), [0, 1])
+  assert.equal((await read({ signingKey: captured, encryptionKey: S }))[0], 5)
+  assert.equal((await read({ encryptionKey: new Uint8Array(32).fill(0x43) }))[0], 5)
+  const sent = connections
+  for (const encryptionKey of [S, undefined, S.subarray(0, 31), new Uint16Array(32), new Uint8Array(1 << 20)]) {
+    assert.equal((await read({ encryptionKey }))[0], 6)
+    assert.equal(await vss.target({ ...base, encryptionKey }), null)
+    assert.equal((await vss.version({ ...base, encryptionKey })).code, 6)
+  }
+  assert.equal(connections, sent)
   // Another file beside the output stays.
+  version = 9007199254740993n
   const out = dir + '/inexact/out'
   fs.mkdirSync(dir + '/inexact', { recursive: true })
   fs.writeFileSync(out + '.part', 'other')
-  const r = await vss.read({
-    serverUrl: `http://127.0.0.1:${server.address().port}/vss`,
-    storeId: 's',
-    signingKey: new Uint8Array(32).map((_, i) => i + 1),
-    fingerprint: '73c5da0a',
-    network: 'Regtest'
-  }, out)
-  server.close()
-  assert.deepStrictEqual([r.code, r.version], [6, 0])
+  assert.deepStrictEqual(await read({}, out), [6, 0])
   assert.deepStrictEqual(fs.readdirSync(dir + '/inexact'), ['out.part'])
+  server.close()
 }
 
 // A non-loopback http URL is refused and sends nothing, unless allowPlainHttp is an own true.
@@ -189,7 +205,7 @@ async function main () {
     const bad = await vss.prepare(config, known, new Uint8Array(0), archive)
     assert.deepStrictEqual([bad.code, bad.handle], [6, undefined], String(known))
   }
-  await inexactVersion()
+  await fixtureBlob()
   await invalidConfig()
 
   // The key is fresh, so no backup is stored.

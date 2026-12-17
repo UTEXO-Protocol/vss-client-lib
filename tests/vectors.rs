@@ -30,7 +30,7 @@ fn blob_matches_rn_vectors() {
         "32392d986ff8d9b01e893f48f180c81603265a66e5ace59a3d47c01a3ca3bd38"
     );
     let v = vectors();
-    let key = SecretKey::from_slice(&bytes::<32>(&v["signingKey"])).unwrap();
+    let key = bytes::<32>(&v["signingKey"]);
     let (salt, nonce) = (bytes::<32>(&v["salt"]), bytes::<19>(&v["nonce"]));
     for e in v["encrypt"].as_array().unwrap() {
         let len = e["length"].as_u64().unwrap() as usize;

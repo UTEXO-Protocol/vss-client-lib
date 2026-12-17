@@ -15,7 +15,9 @@ use vss_client_lib::backup::{blob_id, seal};
 use vss_client_lib::proto::{
     ErrorCode, ErrorResponse, GetObjectResponse, KeyValue, ListKeyVersionsResponse,
 };
-use vss_client_lib::{MAX_VERSION, SecretKey};
+use vss_client_lib::{Error, MAX_VERSION};
+
+static ENC: [u8; 32] = [6; 32];
 
 fn slice(b: &[u8]) -> VssSlice {
     VssSlice {
@@ -29,6 +31,7 @@ fn config<'a>(url: &'a str, key: &'a [u8]) -> VssConfig {
         server_url: slice(url.as_bytes()),
         store_id: slice(b"store"),
         signing_key: slice(key),
+        encryption_key: slice(&ENC),
         fingerprint: slice(b"73c5da0a"),
         network: slice(b"regtest"),
         allow_plain_http: 0,
@@ -190,7 +193,7 @@ fn refused_inputs_return_6() {
 }
 
 #[test]
-fn null_config_slice_sends_nothing() {
+fn refused_config_sends_nothing() {
     let (url, requests) = serve(409, refusal(ErrorCode::NoSuchKeyException));
     let key = [5u8; 32];
     let null = VssSlice {
@@ -198,26 +201,60 @@ fn null_config_slice_sends_nothing() {
         len: 0,
     };
     assert_eq!(read(&config(&url, &[5u8; 31]), slice(b"")).0, 6);
-    for field in 0..5 {
+    for field in 0..6 {
         let mut c = config(&url, &key);
         *[
             &mut c.server_url,
             &mut c.store_id,
             &mut c.signing_key,
+            &mut c.encryption_key,
             &mut c.fingerprint,
             &mut c.network,
         ][field] = null;
         assert_eq!(read(&c, slice(b"")).0, 6, "field {field}");
         assert_eq!(stored(&c).0, 6, "field {field}");
     }
+    let (short, long) = ([6u8; 31], [6u8; 33]);
+    for enc in [&short[..], &long[..]] {
+        let mut c = config(&url, &key);
+        c.encryption_key = slice(enc);
+        assert_eq!(read(&c, slice(b"")).0, 6, "{}", enc.len());
+        assert_eq!(stored(&c).0, 6, "{}", enc.len());
+    }
+    // The encryption key equals the signing key.
+    let eq = config(&url, &ENC);
+    assert_eq!(read(&eq, slice(b"")).0, 6);
+    assert_eq!(target(&eq).0, 6);
+    assert_eq!(stored(&eq).0, 6);
+    let path = archive("equal", 10);
+    assert_eq!(
+        take(prepare(&eq, 1, &[0u8; 32], slice(path.as_bytes()))).0,
+        6
+    );
     assert_eq!(requests.lock().unwrap().len(), 0);
+}
+
+#[test]
+fn only_the_encryption_key_opens() {
+    let (e, s, w) = ([5u8; 32], [7u8; 32], [8u8; 32]);
+    let blob = seal(b"p", "73c5da0a", &e).unwrap().bytes;
+    let (url, _) = serve(200, object(blob, 2));
+    let d = (5, 0, Error::Decryption.to_string().into_bytes());
+    for (signing, enc, want) in [
+        (&s, &e, (0, 2, b"p".to_vec())),
+        (&w, &s, d.clone()),
+        (&s, &w, d),
+    ] {
+        let mut c = config(&url, signing);
+        c.encryption_key = slice(enc);
+        assert_eq!(read(&c, slice(b"")), want);
+    }
 }
 
 #[test]
 fn read_codes() {
     let key = [5u8; 32];
-    let secret = SecretKey::from_slice(&key).unwrap();
-    let foreign = seal(b"p", "00000000", &secret).unwrap().bytes;
+    let foreign = seal(b"p", "00000000", &ENC).unwrap().bytes;
     for (status, body, code) in [
         (409, refusal(ErrorCode::NoSuchKeyException), 1),
         (409, refusal(ErrorCode::ConflictException), 2),
@@ -255,9 +292,7 @@ fn stored_version_lists_one_key() {
 #[test]
 fn version_over_the_limit_writes_nothing() {
     let key = [5u8; 32];
-    let blob = seal(b"p", "73c5da0a", &SecretKey::from_slice(&key).unwrap())
-        .unwrap()
-        .bytes;
+    let blob = seal(b"p", "73c5da0a", &ENC).unwrap().bytes;
     let (url, _) = serve(200, object(blob, MAX_VERSION + 1));
     let out = format!("{}/over-limit.out", env!("CARGO_TARGET_TMPDIR"));
     let _ = std::fs::remove_file(&out);
@@ -270,8 +305,7 @@ fn version_over_the_limit_writes_nothing() {
 #[test]
 fn prepare_returns_the_recovered_version() {
     let key = [5u8; 32];
-    let secret = SecretKey::from_slice(&key).unwrap();
-    let own = seal(b"p", "73c5da0a", &secret).unwrap().bytes;
+    let own = seal(b"p", "73c5da0a", &ENC).unwrap().bytes;
     let id = hex::decode(blob_id(&own).unwrap()).unwrap();
     let (url, _) = serve(200, object(own, 2));
     let c = config(&url, &key);

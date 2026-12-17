@@ -4,14 +4,13 @@
 
 #![cfg(feature = "backup")]
 
-use vss_client_lib::SecretKey;
 use vss_client_lib::backup::{open, seal_with};
 
 const FP: &str = "73c5da0a";
 
 /// The fixed salt and nonce of the captures give `blob` again.
 fn check(payload: &[u8], blob: &[u8]) {
-    let key = SecretKey::from_slice(&std::array::from_fn::<u8, 32, _>(|i| i as u8 + 1)).unwrap();
+    let key: [u8; 32] = std::array::from_fn(|i| i as u8 + 1);
     let salt = std::array::from_fn(|i| 0xa0 + i as u8);
     let nonce = std::array::from_fn(|i| 0x10 + i as u8);
     assert_eq!(
