@@ -30,7 +30,7 @@ No feature is on by default.
 
 ## Core
 
-`KvStore` is a versioned key-value store. A version is 1 or more. `read` of an absent key is `None`. A write with no expected version only creates. A write or remove at a version other than the stored one is `Conflict`. A remove with no version accepts an absent key.
+`KvStore` is a versioned key-value store. A version is 1 or more. `read` of an absent key is `None`. A write with no expected version only creates. A write or remove at a version other than the stored one is `Conflict`. A remove with no version accepts an absent key. `version` reads only the version of a key. By default it reads the value. `VssStore` lists key versions under the key, 100 per page, and takes only the exact key. It asks for the next page only after a full page, because servers sort differently. It reads a key that holds `\`, `_` or `%`: some servers match a prefix with LIKE and some literally, so no escape is right on both. Network names do not hold these characters.
 
 `VssStore` implements `KvStore` over a VSS server. It signs each request with SigsAuth (`auth_token`). `with_timeouts` sets the `Timeouts` and `with_list_page_size` sets the list page size. A custom transport implements `HttpTransport`.
 
@@ -170,6 +170,7 @@ VssReply *vss_target(const VssConfig *c);
 VssReply *vss_prepare(const VssConfig *c, int64_t known, VssSlice attempts, VssSlice archive_path);
 VssReply *vss_commit(VssReply *prepared);
 VssReply *vss_read(const VssConfig *c, VssSlice out_path);
+VssReply *vss_stored_version(const VssConfig *c);
 int32_t   vss_code(const VssReply *r);  // 0 ok, 1 not found, 2 conflict, 3 auth, 4 network, 5 invalid backup, 6 other
 int64_t   vss_version(const VssReply *r);
 VssSlice  vss_data(const VssReply *r);
@@ -181,8 +182,9 @@ void      vss_free(VssReply *r);
 - Bad input returns 6 and sends nothing. A second `vss_commit` of one preparation returns 6.
 - `vss_free` frees any reply and clears secret buffers.
 - `VssConfig.allow_plain_http` set to 1 allows `http://` to any host, as `allow_plain_http` does in Rust. In Bare it is an own property `allowPlainHttp: true`. Without it, `http://` to a host that is not loopback returns 6, and nothing is sent.
+- `vss_stored_version` reads only the version and downloads no backup, unless the network holds `\`, `_` or `%`. Code 1: no backup.
 
-`@utexo/vss-client-bare` gives the same calls as promises (`target`, `prepare`, `commit`, `release`, `read`) and runs each one on a worker thread.
+`@utexo/vss-client-bare` gives the same calls as promises (`target`, `prepare`, `commit`, `release`, `read`, `version`) and runs each one on a worker thread.
 
 ## Current users
 
