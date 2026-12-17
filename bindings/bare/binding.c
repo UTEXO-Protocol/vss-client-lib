@@ -70,7 +70,7 @@ copy_bytes (js_env_t *env, js_value_t *value, size_t *len) {
 }
 
 static void
-read_config (js_env_t *env, js_value_t *obj, vss_work_t *w) {
+read_config (js_env_t *env, js_value_t *obj, js_value_t *plain, vss_work_t *w) {
   const char *names[5] = {"serverUrl", "storeId", "signingKey", "fingerprint", "network"};
   VssSlice *slices[5] = {&w->config.server_url, &w->config.store_id, &w->config.signing_key, &w->config.fingerprint, &w->config.network};
   for (int i = 0; i < 5; i++) {
@@ -81,6 +81,10 @@ read_config (js_env_t *env, js_value_t *obj, vss_work_t *w) {
     slices[i]->ptr = w->parts[i];
     slices[i]->len = len;
   }
+  bool is_bool = false, on = false;
+  js_is_boolean(env, plain, &is_bool);
+  if (is_bool) js_get_value_bool(env, plain, &on);
+  w->config.allow_plain_http = on;
 }
 
 static void
@@ -254,24 +258,24 @@ queue (js_env_t *env, vss_work_t *w, js_value_t *cb) {
 
 static js_value_t *
 addon_target (js_env_t *env, js_callback_info_t *info) {
-  size_t argc = 2;
-  js_value_t *argv[2];
+  size_t argc = 3;
+  js_value_t *argv[3];
   js_get_callback_info(env, info, &argc, argv, NULL, NULL);
   vss_work_t *w = calloc(1, sizeof(vss_work_t));
   w->kind = TARGET;
-  read_config(env, argv[0], w);
+  read_config(env, argv[0], argv[2], w);
   queue(env, w, argv[1]);
   return NULL;
 }
 
 static js_value_t *
 addon_prepare (js_env_t *env, js_callback_info_t *info) {
-  size_t argc = 5;
-  js_value_t *argv[5];
+  size_t argc = 6;
+  js_value_t *argv[6];
   js_get_callback_info(env, info, &argc, argv, NULL, NULL);
   vss_work_t *w = calloc(1, sizeof(vss_work_t));
   w->kind = PREPARE;
-  read_config(env, argv[0], w);
+  read_config(env, argv[0], argv[5], w);
   bool is_number;
   js_is_number(env, argv[1], &is_number);
   double known = -1;
@@ -324,12 +328,12 @@ addon_release (js_env_t *env, js_callback_info_t *info) {
 
 static js_value_t *
 addon_read (js_env_t *env, js_callback_info_t *info) {
-  size_t argc = 3;
-  js_value_t *argv[3];
+  size_t argc = 4;
+  js_value_t *argv[4];
   js_get_callback_info(env, info, &argc, argv, NULL, NULL);
   vss_work_t *w = calloc(1, sizeof(vss_work_t));
   w->kind = READ;
-  read_config(env, argv[0], w);
+  read_config(env, argv[0], argv[3], w);
   w->path = copy_text(env, argv[1], &w->path_len);
   queue(env, w, argv[2]);
   return NULL;

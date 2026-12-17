@@ -98,22 +98,30 @@ impl HttpTransport for FetchTransport {
 }
 
 /// reqwest, blocking. Run its futures with [`crate::block_on`], outside any async runtime.
+/// A plain http request goes direct, never through a proxy.
 #[cfg(feature = "native")]
 pub struct NativeTransport {
     client: reqwest::blocking::Client,
+    direct: std::sync::OnceLock<reqwest::blocking::Client>,
+}
+
+/// Build a client that follows no redirect.
+#[cfg(feature = "native")]
+fn client(proxy: bool) -> Result<reqwest::blocking::Client, Error> {
+    let builder = reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none());
+    let builder = if proxy { builder } else { builder.no_proxy() };
+    builder.build().map_err(|e| Error::Network {
+        details: format!("HTTP error: {e}"),
+    })
 }
 
 #[cfg(feature = "native")]
 impl NativeTransport {
-    /// Build a client that follows no redirect.
     pub fn new() -> Result<Self, Error> {
-        let client = reqwest::blocking::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| Error::Network {
-                details: format!("HTTP error: {e}"),
-            })?;
-        Ok(Self { client })
+        Ok(Self {
+            client: client(true)?,
+            direct: std::sync::OnceLock::new(),
+        })
     }
 }
 
@@ -122,8 +130,16 @@ impl HttpTransport for NativeTransport {
     fn post(&self, request: HttpRequest) -> StoreFuture<'_, HttpResponse> {
         Box::pin(async move {
             use std::io::Read;
-            let resp = self
-                .client
+            let plain = url::Url::parse(&request.url).is_ok_and(|u| u.scheme() == "http");
+            let client = match self.direct.get() {
+                Some(c) if plain => c,
+                None if plain => {
+                    let c = client(false)?;
+                    self.direct.get_or_init(|| c)
+                }
+                _ => &self.client,
+            };
+            let resp = client
                 .post(&request.url)
                 .header("content-type", "application/octet-stream")
                 .header("Authorization", &request.authorization)
