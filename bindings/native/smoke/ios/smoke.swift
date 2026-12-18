@@ -21,7 +21,8 @@ var enc = [UInt8](repeating: 0, count: 32)
 enc[31] = 3
 var config = VssConfig(
     server_url: text("http://127.0.0.1:8080/vss"), store_id: text("ios"),
-    signing_key: slice(key), encryption_key: slice(enc), fingerprint: text("73c5da0a"), network: text("regtest"), allow_plain_http: 0)
+    signing_key: slice(key), encryption_key: slice(enc), fingerprint: text("73c5da0a"), network: text("regtest"), allow_plain_http: 0,
+    post: nil, post_ctx: nil)
 
 let prepared = vss_prepare(&config, 0, slice([]), text(archive))
 precondition(vss_code(prepared) == 0, "prepare")

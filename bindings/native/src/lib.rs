@@ -1,6 +1,8 @@
 //! The C library over vss-client-lib. Header: `include/vss_client.h`.
+use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use zeroize::Zeroizing;
 
@@ -23,6 +25,83 @@ pub struct VssConfig {
     pub fingerprint: VssSlice,
     pub network: VssSlice,
     pub allow_plain_http: u8,
+    pub post: Option<VssPost>,
+    pub post_ctx: *mut c_void,
+}
+
+#[repr(C)]
+pub struct VssRequest {
+    pub url: VssSlice,
+    pub authorization: VssSlice,
+    pub body: VssSlice,
+    pub timeout_ms: u64,
+    pub max_response_len: usize,
+}
+
+pub type VssPost =
+    unsafe extern "C" fn(*mut c_void, *const VssRequest, *mut u16, *mut VssBody) -> i32;
+
+/// The response body that `post` writes. Opaque to C.
+pub struct VssBody {
+    data: Vec<u8>,
+    max: usize,
+    status: *const u16,
+}
+
+enum Transport {
+    Native(NativeTransport),
+    Custom { post: VssPost, ctx: *mut c_void },
+}
+
+impl HttpTransport for Transport {
+    fn post(&self, request: HttpRequest) -> StoreFuture<'_, HttpResponse> {
+        match self {
+            Transport::Native(t) => t.post(request),
+            Transport::Custom { post, ctx } => {
+                let slice = |b: &[u8]| VssSlice {
+                    ptr: b.as_ptr(),
+                    len: b.len(),
+                };
+                let req = VssRequest {
+                    url: slice(request.url.as_bytes()),
+                    authorization: slice(request.authorization.as_bytes()),
+                    body: slice(&request.body),
+                    timeout_ms: u64::try_from(request.timeout.as_millis()).unwrap_or(u64::MAX),
+                    max_response_len: request.max_response_len,
+                };
+                let mut status: u16 = 0;
+                let sp: *mut u16 = &raw mut status;
+                let mut body = VssBody {
+                    data: vec![],
+                    max: request.max_response_len,
+                    status: sp,
+                };
+                // SAFETY: the caller of the vss_ call keeps `post` and `ctx` valid, and every
+                // pointer here is live until `post` returns.
+                let rc = unsafe { post(*ctx, &req, sp, &raw mut body) };
+                let r = if rc == 0 {
+                    Ok(HttpResponse {
+                        status,
+                        body: body.data,
+                    })
+                } else {
+                    Err(Error::Network {
+                        details: "transport error".into(),
+                    })
+                };
+                Box::pin(async move { r })
+            }
+        }
+    }
+
+    fn unix_secs(&self) -> Result<u64, Error> {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .map_err(|e| Error::Network {
+                details: format!("clock error: {e}"),
+            })
+    }
 }
 
 const OK: i32 = 0;
@@ -34,7 +113,7 @@ pub struct VssReply {
     version: i64,
     /// Cleared on free: it can hold a payload.
     data: Zeroizing<Vec<u8>>,
-    prepared: Option<OwnedUpload<VssStore<NativeTransport>>>,
+    prepared: Option<OwnedUpload<VssStore<Transport>>>,
 }
 
 /// The owned inputs of one call.
@@ -42,7 +121,7 @@ struct Owner {
     url: String,
     store_id: String,
     pubkey: String,
-    backup: OwnedBackup<VssStore<NativeTransport>>,
+    backup: OwnedBackup<VssStore<Transport>>,
 }
 
 /// Borrow the bytes of a slice. A null pointer is refused.
@@ -74,7 +153,13 @@ unsafe fn owner(c: *const VssConfig) -> Option<Owner> {
         }
         let (url, store_id) = (text(c.server_url)?, text(c.store_id)?);
         let (fingerprint, network) = (text(c.fingerprint)?, text(c.network)?);
-        let transport = NativeTransport::new().ok()?;
+        let transport = match c.post {
+            Some(post) => Transport::Custom {
+                post,
+                ctx: c.post_ctx,
+            },
+            None => Transport::Native(NativeTransport::new().ok()?),
+        };
         let mut secret = SecretKey::from_slice(signing).ok()?;
         let mut store = VssStore::new(url.clone(), store_id.clone(), secret, transport);
         if c.allow_plain_http == 1 {
@@ -278,4 +363,30 @@ pub unsafe extern "C" fn vss_free(r: *mut VssReply) {
         // SAFETY: `r` comes from Box::into_raw in this library.
         let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(r) })));
     }
+}
+
+/// Add bytes to the body of the running `post`. Return 1 to read on, 0 to stop.
+///
+/// # Safety
+/// `body` is null or the pointer given to the running `post`. `bytes` follows [`borrow`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vss_body_write(body: *mut VssBody, bytes: VssSlice) -> i32 {
+    // SAFETY: a non-null body is the live body of the running `post`, and its status is live.
+    let Some(b) = (unsafe { body.as_mut() }) else {
+        return 0;
+    };
+    // The cut of `HttpRequest::max_response_len`, plus one.
+    let cap = if unsafe { *b.status } == 200 {
+        b.max
+    } else {
+        b.max.min(MAX_OTHER_RESPONSE)
+    };
+    let lim = cap.saturating_add(1);
+    // SAFETY: the caller keeps the contract of `borrow`.
+    let Some(bytes) = (unsafe { borrow(bytes) }) else {
+        return 0;
+    };
+    let take = bytes.len().min(lim.saturating_sub(b.data.len()));
+    b.data.extend_from_slice(&bytes[..take]);
+    i32::from(b.data.len() < lim)
 }

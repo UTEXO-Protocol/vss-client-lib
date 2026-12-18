@@ -29,10 +29,11 @@ public class SmokeTest {
         public static class ByValue extends Slice implements Structure.ByValue {}
     }
 
-    @Structure.FieldOrder({"serverUrl", "storeId", "signingKey", "encryptionKey", "fingerprint", "network", "allowPlainHttp"})
+    @Structure.FieldOrder({"serverUrl", "storeId", "signingKey", "encryptionKey", "fingerprint", "network", "allowPlainHttp", "post", "postCtx"})
     public static class Config extends Structure {
         public Slice.ByValue serverUrl, storeId, signingKey, encryptionKey, fingerprint, network;
         public byte allowPlainHttp;
+        public Pointer post, postCtx;
     }
 
     public interface Vss extends Library {
