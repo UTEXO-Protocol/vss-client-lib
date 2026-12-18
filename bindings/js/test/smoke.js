@@ -1,8 +1,10 @@
-// Needs the tests/server stack and a release build of vss_client.
-const assert = require('bare-assert')
-const fs = require('bare-fs')
-const tcp = require('bare-tcp')
-const structuredClone = require('bare-structured-clone')
+// Needs the tests/server stack and the built prebuild. Runs on Bare and on Node.js, each in a fresh directory.
+const bare = typeof Bare !== 'undefined'
+const assert = require(bare ? 'bare-assert' : 'assert')
+const fs = require(bare ? 'bare-fs' : 'fs')
+const tcp = require(bare ? 'bare-tcp' : 'net')
+const structuredClone = bare ? require('bare-structured-clone') : globalThis.structuredClone
+const { spawnSync } = require(bare ? 'bare-subprocess' : 'child_process')
 const vss = require('..')
 
 const url = 'http://127.0.0.1:8080/vss'
@@ -11,7 +13,8 @@ key[0] = 9
 key.set(Array.from(String(Date.now()), Number), 1)
 const enc = new Uint8Array(32).fill(7)
 const config = { serverUrl: url, storeId: 'bare', signingKey: key, encryptionKey: enc, fingerprint: '73c5da0a', network: 'regtest' }
-const dir = Bare.argv[2] || '.'
+const argv = bare ? Bare.argv : process.argv
+const dir = argv[2] || '.'
 const archive = dir + '/smoke.archive'
 const out = dir + '/smoke.out'
 
@@ -63,7 +66,10 @@ async function offLoop () {
   const slow = { ...config, serverUrl: `http://127.0.0.1:${server.address().port}/vss` }
   const small = dir + '/small.archive'
   fs.writeFileSync(small, new Uint8Array(10))
-  assert.equal((await ticking('target', () => behind(slow, () => vss.target(config)))).length, 64)
+  // The inputs and the label of tests/vectors.rs target_label_matches_rn.
+  const fixed = { ...config, serverUrl: 'http://vss.test/vss', storeId: 'store', signingKey: new Uint8Array(32).map((_, i) => i + 1) }
+  assert.equal(await ticking('target', () => behind(slow, () => vss.target(fixed))),
+    '50b7e3303752de2542431d6e1c0791fd998f3ac7464ff7138a4004139b775816')
   let p = await vss.prepare(slow, 0, new Uint8Array(0), small)
   await ticking('commit', () => vss.commit(p.handle))
   await ticking('read', () => vss.read(slow, ''))
@@ -190,17 +196,33 @@ async function invalidConfig () {
   assert.equal(sent, 0)
 }
 
+// A runtime ends while it holds an unsent handle. With no attempt ids, `prepare` sends nothing.
+async function keepHandle () {
+  globalThis.unsent = (await vss.prepare(config, 0, new Uint8Array(0), __filename)).handle
+  assert.ok(globalThis.unsent)
+}
+
 async function main () {
+  const child = spawnSync(argv[0], [__filename, dir, 'keep'], { stdio: 'inherit' })
+  assert.deepStrictEqual([child.status, child.signal || null], [0, null])
   const payload = new Uint8Array(1024 * 1024).map((_, i) => (i * 31) % 256)
   fs.writeFileSync(archive, payload)
   await plainHttp()
   await offLoop()
   // A signing key is a Uint8Array of 32 bytes. 16 or 32 elements of 2 bytes are not one.
-  for (const signingKey of [key.subarray(0, 31), new Uint16Array(32).fill(0x0909), 'k'.repeat(32)]) {
+  // Shared memory is refused: another thread can write it.
+  const shared = new Uint8Array(new SharedArrayBuffer(32)).fill(9)
+  for (const signingKey of [key.subarray(0, 31), new Uint16Array(32).fill(0x0909), 'k'.repeat(32), shared]) {
     assert.equal(await vss.target({ ...config, signingKey }), null)
   }
   // Attempts are a Uint8Array. A version is an exact integer.
-  assert.equal((await vss.prepare(config, 0, new Uint16Array(32), archive)).code, 6)
+  for (const attempts of [new Uint16Array(32), shared, new Uint8Array(33)]) {
+    const bad = await vss.prepare(config, 0, attempts, archive)
+    assert.deepStrictEqual([bad.code, bad.handle], [6, undefined])
+  }
+  const missing = await vss.prepare(config, 0, new Uint8Array(0), dir + '/missing.archive')
+  assert.deepStrictEqual([missing.code, missing.handle], [6, undefined])
+  assert.equal((await vss.read(config, 1)).code, 6)
   for (const known of [1.5, NaN, -1, 2 ** 53, '1']) {
     const bad = await vss.prepare(config, known, new Uint8Array(0), archive)
     assert.deepStrictEqual([bad.code, bad.handle], [6, undefined], String(known))
@@ -211,6 +233,9 @@ async function main () {
   // The key is fresh, so no backup is stored.
   const none = await vss.version(config)
   assert.deepStrictEqual([none.code, none.version, none.data.length], [1, 0, 0])
+  const empty = await vss.read(config, out)
+  assert.deepStrictEqual([empty.code, empty.version, empty.data.length], [1, 0, 0])
+  assert.ok(!fs.existsSync(out))
 
   // A 1 MiB archive backs up and reads back byte for byte.
   let p = await vss.prepare(config, 0, new Uint8Array(0), archive)
@@ -264,7 +289,8 @@ async function main () {
   await vss.release(p.handle)
   const last = await vss.read(config, '')
   assert.equal(last.version, 3)
-  console.log('bare smoke ok')
+  console.log((bare ? 'bare' : 'node') + ' smoke ok')
 }
 
-main()
+if (argv[3] === 'keep') keepHandle()
+else main()

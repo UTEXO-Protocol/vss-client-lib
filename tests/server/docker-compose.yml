@@ -25,6 +25,8 @@ services:
       VSS_PSQL_ADDRESS: "vss-postgres:5432"
       VSS_PSQL_DEFAULT_DB: postgres
       VSS_PSQL_VSS_DB: vss
+      # The default "debug" logs each stored value in full.
+      VSS_LOG_LEVEL: info
     depends_on:
       vss-postgres:
         condition: service_healthy
