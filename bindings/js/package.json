@@ -1,13 +1,14 @@
 {
-  "name": "@utexo/vss-client-bare",
+  "name": "@utexo/vss-client",
   "version": "0.1.0",
-  "description": "VSS client for Bare, over the vss_client C library",
+  "description": "VSS client for Node.js and Bare",
   "license": "MIT",
   "main": "index.js",
   "addon": true,
-  "files": ["index.js", "binding.c", "CMakeLists.txt", "prebuilds"],
+  "files": ["index.js", "prebuilds"],
   "scripts": {
-    "test": "UV_THREADPOOL_SIZE=1 node node_modules/bare/bin/bare test/smoke.js"
+    "test": "UV_THREADPOOL_SIZE=1 node node_modules/bare/bin/bare test/smoke.js",
+    "test:node": "UV_THREADPOOL_SIZE=1 node test/smoke.js"
   },
   "devDependencies": {
     "bare": "^1.21.0",
@@ -15,6 +16,7 @@
     "bare-fs": "^4.0.0",
     "bare-make": "^1.6.0",
     "bare-structured-clone": "^2.0.1",
+    "bare-subprocess": "^6.2.3",
     "bare-tcp": "^2.6.1",
     "cmake-bare": "^1.15.0"
   }

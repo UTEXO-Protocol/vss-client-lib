@@ -4,6 +4,7 @@ use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
 use sha2::Sha256;
+use zeroize::Zeroizing;
 
 use crate::{Error, MAX_BLOB_LEN};
 
@@ -107,12 +108,14 @@ pub fn open(blob: &[u8], fingerprint: &str, key: &[u8; 32]) -> Result<Vec<u8>, E
     let aead = cipher(key, salt);
     let (blocks, last) = ciphertext.as_chunks::<BLOCK_SEALED>();
     let blocks = blocks.iter().map(|b| (b.as_slice(), false));
-    let mut plain = Vec::with_capacity(ciphertext.len());
+    // Capacity covers the plaintext, so `plain` does not reallocate.
+    let mut plain = Zeroizing::new(Vec::with_capacity(ciphertext.len()));
     for (i, (block, is_last)) in blocks.chain([(last, true)]).enumerate() {
-        let opened = aead
-            .decrypt(&block_nonce(nonce, i, is_last), block)
-            .map_err(|_| Error::Decryption)?;
-        plain.extend(opened);
+        let opened = Zeroizing::new(
+            aead.decrypt(&block_nonce(nonce, i, is_last), block)
+                .map_err(|_| Error::Decryption)?,
+        );
+        plain.extend_from_slice(&opened);
     }
     let (&fp_len, rest) = plain.split_first().ok_or(Error::InvalidBlob)?;
     let (fp, payload) = rest

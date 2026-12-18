@@ -2,7 +2,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use vss_client_lib::backup::*;
 use vss_client_lib::*;
@@ -34,54 +34,15 @@ pub struct VssReply {
     version: i64,
     /// Cleared on free: it can hold a payload.
     data: Zeroizing<Vec<u8>>,
-    prepared: Option<Prepared>,
+    prepared: Option<OwnedUpload<VssStore<NativeTransport>>>,
 }
 
 /// The owned inputs of one call.
 struct Owner {
     url: String,
     store_id: String,
-    secret: SecretKey,
-    encryption: [u8; 32],
-    fingerprint: String,
-    key: String,
-    store: VssStore<NativeTransport>,
-}
-
-impl Owner {
-    fn backup(&self) -> Backup<'_> {
-        Backup {
-            store: &self.store,
-            key: self.key.clone(),
-            fingerprint: &self.fingerprint,
-            encryption_key: &self.encryption,
-        }
-    }
-}
-
-impl Drop for Owner {
-    fn drop(&mut self) {
-        self.secret.non_secure_erase();
-        self.encryption.zeroize();
-    }
-}
-
-/// A preparation. It owns the store and the backup that its upload borrows.
-struct Prepared {
-    upload: Option<PreparedUpload<'static>>,
-    backup: *mut Backup<'static>,
-    owner: *mut Owner,
-}
-
-impl Drop for Prepared {
-    fn drop(&mut self) {
-        self.upload = None;
-        // SAFETY: both come from Box::into_raw, and nothing borrows them now.
-        unsafe {
-            drop(Box::from_raw(self.backup));
-            drop(Box::from_raw(self.owner));
-        }
-    }
+    pubkey: String,
+    backup: OwnedBackup<VssStore<NativeTransport>>,
 }
 
 /// Borrow the bytes of a slice. A null pointer is refused.
@@ -106,26 +67,31 @@ unsafe fn owner(c: *const VssConfig) -> Option<Owner> {
     // SAFETY: the caller gives a valid config and valid slices.
     unsafe {
         let c = c.as_ref()?;
-        let secret = SecretKey::from_slice(borrow(c.signing_key)?).ok()?;
-        let encryption = <[u8; 32]>::try_from(borrow(c.encryption_key)?).ok()?;
-        if encryption == secret.secret_bytes() {
+        let signing = borrow(c.signing_key)?;
+        let encryption = Zeroizing::new(<[u8; 32]>::try_from(borrow(c.encryption_key)?).ok()?);
+        if encryption.as_slice() == signing {
             return None;
         }
         let (url, store_id) = (text(c.server_url)?, text(c.store_id)?);
         let (fingerprint, network) = (text(c.fingerprint)?, text(c.network)?);
         let transport = NativeTransport::new().ok()?;
+        let mut secret = SecretKey::from_slice(signing).ok()?;
         let mut store = VssStore::new(url.clone(), store_id.clone(), secret, transport);
         if c.allow_plain_http == 1 {
             store = store.allow_plain_http();
         }
+        let pubkey = pubkey_hex(&secret);
+        secret.non_secure_erase();
         Some(Owner {
-            store,
-            key: backup_key(&fingerprint, &network),
-            fingerprint,
             url,
             store_id,
-            secret,
-            encryption,
+            pubkey,
+            backup: OwnedBackup {
+                store,
+                key: backup_key(&fingerprint, &network),
+                fingerprint,
+                encryption_key: encryption,
+            },
         })
     }
 }
@@ -140,20 +106,7 @@ fn reply(code: i32, version: i64, data: Vec<u8>) -> VssReply {
 }
 
 fn error_reply(e: &Error) -> VssReply {
-    let code = match e {
-        Error::Conflict { .. } => 2,
-        Error::Auth { .. } => 3,
-        Error::InvalidResponse {
-            status: 401 | 403, ..
-        } => 3,
-        Error::Network { .. } => 4,
-        Error::InvalidBlob
-        | Error::UnsupportedVersion { .. }
-        | Error::FingerprintMismatch
-        | Error::Decryption => 5,
-        _ => OTHER,
-    };
-    reply(code, 0, e.to_string().into_bytes())
+    reply(e.code(), 0, e.to_string().into_bytes())
 }
 
 /// Run `f`; a refused input or a panic gives code 6.
@@ -172,8 +125,8 @@ pub unsafe extern "C" fn vss_target(c: *const VssConfig) -> *mut VssReply {
     guard(|| {
         // SAFETY: the caller keeps the contract of this call.
         let o = unsafe { owner(c) }?;
-        let full_key = format!("{BACKUP_NAMESPACE}/{}", o.key);
-        let label = target_label(&o.url, &o.store_id, &pubkey_hex(&o.secret), &full_key);
+        let full_key = format!("{BACKUP_NAMESPACE}/{}", o.backup.key);
+        let label = target_label(&o.url, &o.store_id, &o.pubkey, &full_key);
         Some(reply(OK, 0, label.into_bytes()))
     })
 }
@@ -200,23 +153,12 @@ pub unsafe extern "C" fn vss_prepare(
             version: (known > 0).then_some(known),
             attempts: ids.chunks(32).map(hex::encode).collect(),
         };
-        let owner = Box::into_raw(Box::new(unsafe { owner(c) }?));
-        // SAFETY: `owner` lives until Prepared drops it.
-        let o: &'static Owner = unsafe { &*owner };
-        let backup = Box::into_raw(Box::new(o.backup()));
-        // From here Prepared frees both on every exit.
-        let mut prepared = Prepared {
-            upload: None,
-            backup,
-            owner,
-        };
+        let o = unsafe { owner(c) }?;
         let payload = match std::fs::read(&path) {
             Ok(p) => p,
             Err(e) => return Some(reply(OTHER, 0, e.to_string().into_bytes())),
         };
-        // SAFETY: `backup` lives until Prepared drops it, after the upload.
-        let b: &'static Backup<'static> = unsafe { &*backup };
-        let upload = match block_on(b.prepare(&payload, state)) {
+        let upload = match block_on(o.backup.prepare(&payload, state)) {
             Ok(u) => u,
             Err(e) => return Some(error_reply(&e)),
         };
@@ -227,9 +169,8 @@ pub unsafe extern "C" fn vss_prepare(
             .iter()
             .flat_map(|id| hex::decode(id).unwrap())
             .collect();
-        prepared.upload = Some(upload);
         Some(VssReply {
-            prepared: Some(prepared),
+            prepared: Some(upload),
             ..reply(OK, version, data)
         })
     })
@@ -244,7 +185,7 @@ pub unsafe extern "C" fn vss_commit(prepared: *mut VssReply) -> *mut VssReply {
     guard(|| {
         // SAFETY: a non-null reply comes from this library and is not freed.
         let r = unsafe { prepared.as_mut() }?;
-        let upload = r.prepared.as_mut()?.upload.take()?;
+        let upload = r.prepared.take()?;
         Some(match block_on(upload.commit()) {
             Ok(version) => reply(OK, version, vec![]),
             Err(e) => error_reply(&e),
@@ -261,8 +202,7 @@ pub unsafe extern "C" fn vss_read(c: *const VssConfig, out_path: VssSlice) -> *m
     guard(|| {
         // SAFETY: the caller keeps the contract of this call.
         let (o, out) = unsafe { (owner(c)?, text(out_path)?) };
-        let b = o.backup();
-        Some(match block_on(b.download()) {
+        Some(match block_on(o.backup.backup().download()) {
             Ok(None) => reply(NOT_FOUND, 0, vec![]),
             Ok(Some((payload, version))) => {
                 if out.is_empty() {
@@ -287,7 +227,7 @@ pub unsafe extern "C" fn vss_stored_version(c: *const VssConfig) -> *mut VssRepl
     guard(|| {
         // SAFETY: the caller keeps the contract of this call.
         let o = unsafe { owner(c) }?;
-        Some(match block_on(o.backup().version()) {
+        Some(match block_on(o.backup.backup().version()) {
             Ok(None) => reply(NOT_FOUND, 0, vec![]),
             Ok(Some(v)) => reply(OK, v, vec![]),
             Err(e) => error_reply(&e),

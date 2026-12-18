@@ -1,0 +1,25 @@
+[package]
+name = "vss-client-js"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+name = "vss_client_js"
+crate-type = ["staticlib"]
+test = false
+doctest = false
+
+[dependencies]
+vss-client-lib = { path = "../..", features = ["native", "backup"] }
+hex = "0.4"
+tempfile = "3"
+zeroize = "1"
+# Pinned until holepunchto/libnapi#13 is fixed in Bare. Later napi-rs crashes Bare.
+napi = { version = "=3.9.0", default-features = false, features = ["napi3"] }
+napi-derive = "=3.5.6"
+napi-sys = { version = "=3.2.1", default-features = false }
+
+[dev-dependencies]
+futures-executor = "0.3"

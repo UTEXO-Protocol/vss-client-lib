@@ -1,0 +1,1 @@
+/* The addon is the Rust static library. */
