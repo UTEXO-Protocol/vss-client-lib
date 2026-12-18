@@ -5,6 +5,8 @@
 mod socket;
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::RefCell;
+use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -14,8 +16,12 @@ use vss_client::*;
 use vss_client_lib::backup::{blob_id, seal};
 use vss_client_lib::proto::{
     ErrorCode, ErrorResponse, GetObjectResponse, KeyValue, ListKeyVersionsResponse,
+    PutObjectRequest,
 };
-use vss_client_lib::{Error, MAX_VERSION};
+use vss_client_lib::{
+    Error, MAX_GET_RESPONSE, MAX_LIST_RESPONSE, MAX_OTHER_RESPONSE, MAX_VERSION, SecretKey,
+    auth_token,
+};
 
 static ENC: [u8; 32] = [6; 32];
 
@@ -35,6 +41,8 @@ fn config<'a>(url: &'a str, key: &'a [u8]) -> VssConfig {
         fingerprint: slice(b"73c5da0a"),
         network: slice(b"regtest"),
         allow_plain_http: 0,
+        post: None,
+        post_ctx: ptr::null_mut(),
     }
 }
 
@@ -165,6 +173,7 @@ fn refused_inputs_return_6() {
     assert_eq!(read(ptr::null(), empty).0, 6);
     assert_eq!(stored(ptr::null()).0, 6);
     assert_eq!(commit(ptr::null_mut()).0, 6);
+    assert_eq!(unsafe { vss_body_write(ptr::null_mut(), slice(b"x")) }, 0);
     let c = config("http://127.0.0.1:1", &key);
     assert_eq!(
         take(prepare(&c, 0, &[0u8; 33], slice(path.as_bytes()))).0,
@@ -358,6 +367,250 @@ fn second_commit_returns_6_and_sends_nothing() {
     assert_eq!(commit(prepared).0, 6);
     assert_eq!(accepted.lock().unwrap().len(), 1);
     unsafe { vss_free(prepared) };
+}
+
+/// One request that the transport got.
+struct Sent {
+    authorization: String,
+    accepted: usize,
+    stopped: bool,
+}
+
+/// A transport that records each request and gives one reply.
+#[derive(Default)]
+struct Recorder {
+    sent: RefCell<Vec<Sent>>,
+    reply: RefCell<Option<(u16, Vec<u8>)>>,
+}
+
+/// Write the reply one byte at a time. With no reply, return a network error.
+unsafe extern "C" fn record(
+    ctx: *mut c_void,
+    req: *const VssRequest,
+    status: *mut u16,
+    body: *mut VssBody,
+) -> i32 {
+    let (rec, req) = unsafe { (&*(ctx as *const Recorder), &*req) };
+    let auth = req.authorization;
+    let mut sent = Sent {
+        authorization: unsafe { std::slice::from_raw_parts(auth.ptr, auth.len) }
+            .iter()
+            .map(|b| *b as char)
+            .collect(),
+        accepted: 0,
+        stopped: false,
+    };
+    let reply = rec.reply.take();
+    let rc = match reply {
+        None => 1,
+        Some((code, reply)) => {
+            unsafe { *status = code };
+            for i in 0..reply.len() {
+                if unsafe { vss_body_write(body, slice(&reply[i..i + 1])) } == 0 {
+                    sent.stopped = true;
+                    break;
+                }
+                sent.accepted += 1;
+            }
+            0
+        }
+    };
+    rec.sent.borrow_mut().push(sent);
+    rc
+}
+
+fn custom<'a>(url: &'a str, key: &'a [u8], rec: &Recorder) -> VssConfig {
+    VssConfig {
+        post: Some(record),
+        post_ctx: rec as *const Recorder as *mut c_void,
+        ..config(url, key)
+    }
+}
+
+fn fx(name: &str) -> Vec<u8> {
+    let all: serde_json::Value =
+        serde_json::from_str(include_str!("../../../tests/fixtures/wasm/requests.json")).unwrap();
+    hex::decode(all[name].as_str().unwrap()).unwrap()
+}
+
+fn now() -> u64 {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    t.unwrap().as_secs()
+}
+
+/// Compile `transport.c` against the header and the library, then run it.
+fn run_c(mode: &str, dir: &std::path::Path, path: &str, replies: &[(u16, Vec<u8>)]) {
+    std::fs::create_dir_all(dir).unwrap();
+    for (i, (status, body)) in replies.iter().enumerate() {
+        std::fs::write(dir.join(format!("{i}.status")), status.to_string()).unwrap();
+        std::fs::write(dir.join(format!("{i}.reply")), body).unwrap();
+    }
+    // Cargo before 1.100 builds the cdylib beside this test. Cargo 1.100 builds it in a sibling `<hash>/out`.
+    let exe = std::env::current_exe().unwrap();
+    let here = exe.parent().unwrap();
+    let mut dirs = vec![here.to_path_buf()];
+    if let Some(Ok(rd)) = here
+        .parent()
+        .and_then(|d| d.parent())
+        .map(std::fs::read_dir)
+    {
+        dirs.extend(rd.flatten().map(|e| e.path().join("out")));
+    }
+    let lib = dirs
+        .into_iter()
+        .filter_map(|d| {
+            let f = ["so", "dylib"]
+                .iter()
+                .map(|e| d.join(format!("libvss_client.{e}")))
+                .find(|f| f.exists())?;
+            Some((f.metadata().ok()?.modified().ok()?, d))
+        })
+        .max()
+        .expect("libvss_client is built")
+        .1;
+    let lib = lib.as_path();
+    let native = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let program = dir.join("transport");
+    let built = std::process::Command::new("cc")
+        .args(["-std=c11", "-Wall", "-Werror", "-o"])
+        .arg(&program)
+        .arg(native.join("tests/transport.c"))
+        .arg("-I")
+        .arg(native.join("include"))
+        .arg("-L")
+        .arg(lib)
+        .arg(format!("-Wl,-rpath,{}", lib.display()))
+        .arg("-lvss_client")
+        .status()
+        .unwrap();
+    assert!(built.success());
+    let ran = std::process::Command::new(&program)
+        .args([mode, dir.to_str().unwrap(), "https://vss.test/vss", path])
+        .status()
+        .unwrap();
+    assert!(ran.success());
+}
+
+#[test]
+fn transport_sends_the_pinned_requests() {
+    let key = [5u8; 32];
+    let path = archive("transport", 100);
+    let data = std::fs::read(&path).unwrap();
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("transport_c");
+    let _ = std::fs::remove_dir_all(&root);
+    let (w, r) = (root.join("write"), root.join("read"));
+    let start = now();
+    let refused = (409, refusal(ErrorCode::NoSuchKeyException));
+    run_c("write", &w, &path, &[refused, (200, vec![])]);
+    let file = |dir: &std::path::Path, n: usize, name: &str| {
+        std::fs::read(dir.join(format!("{n}.{name}"))).unwrap()
+    };
+    let put = PutObjectRequest::decode(&file(&w, 1, "body")[..]).unwrap();
+    let item = KeyValue {
+        version: 1,
+        ..put.transaction_items[0].clone()
+    };
+    let put_value = item.value.clone();
+    let out = root.join("out");
+    let reply = GetObjectResponse { value: Some(item) }.encode_to_vec();
+    run_c("read", &r, out.to_str().unwrap(), &[(200, reply)]);
+    let end = now();
+    assert_eq!(std::fs::read(&out).unwrap(), data);
+
+    let sent = [(&w, 0), (&w, 1), (&r, 0)];
+    let urls: Vec<String> = (sent.iter())
+        .map(|(d, n)| String::from_utf8(file(d, *n, "url")).unwrap())
+        .collect();
+    let base = "https://vss.test/vss/";
+    let names = ["getObject", "putObjects", "getObject"];
+    assert_eq!(urls, names.map(|n| format!("{base}{n}")));
+    assert_eq!(file(&w, 0, "body"), fx("getObject"));
+    assert_eq!(file(&r, 0, "body"), fx("getObject"));
+    // The salt and nonce are only in the value: set it, then compare the raw bytes.
+    let mut want = PutObjectRequest::decode(&fx("putCreate")[..]).unwrap();
+    want.transaction_items[0].value = put_value.clone();
+    assert_eq!(want.encode_to_vec(), file(&w, 1, "body"));
+    let get = MAX_GET_RESPONSE.to_string();
+    let other = MAX_OTHER_RESPONSE.to_string();
+    let metas: Vec<String> = (sent.iter())
+        .map(|(d, n)| String::from_utf8(file(d, *n, "meta")).unwrap())
+        .collect();
+    assert_eq!(metas[0], format!("300000 {get}"));
+    assert_eq!(metas[2], format!("300000 {get}"));
+    let (timeout, max) = metas[1].split_once(' ').unwrap();
+    let write = 60_000 + put_value.len().div_ceil(64) as u64;
+    assert_eq!(timeout.parse::<u64>().unwrap(), write);
+    assert_eq!(max, other);
+    let secret = SecretKey::from_slice(&key).unwrap();
+    for (d, n) in sent {
+        let auth = String::from_utf8(file(d, n, "auth")).unwrap();
+        let t: u64 = auth[194..].parse().unwrap();
+        assert!(start <= t && t <= end);
+        assert_eq!(auth, auth_token(&secret, t));
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+type Call = fn(*const VssConfig) -> (i32, i64, Vec<u8>);
+
+fn read_all(c: *const VssConfig) -> (i32, i64, Vec<u8>) {
+    read(c, slice(b""))
+}
+
+fn too_large(data: &[u8]) -> bool {
+    String::from_utf8_lossy(data).contains("response too large")
+}
+
+#[test]
+fn transport_gives_the_builtin_codes() {
+    let key = [5u8; 32];
+    let (r, s): (Call, Call) = (read_all, stored);
+    let cases: [(Call, u16, Vec<u8>, i32, bool); 11] = [
+        (r, 409, refusal(ErrorCode::NoSuchKeyException), 1, false),
+        (r, 409, refusal(ErrorCode::ConflictException), 2, false),
+        (r, 401, refusal(ErrorCode::AuthException), 3, false),
+        (r, 401, b"\xff".to_vec(), 3, false),
+        (r, 409, b"\xff".to_vec(), 6, false),
+        (r, 302, vec![], 6, false),
+        (r, 200, object(b"not a blob".to_vec(), 2), 5, false),
+        (r, 200, b"\xff".to_vec(), 6, false),
+        (r, 200, vec![0; MAX_OTHER_RESPONSE + 10], 6, false),
+        (r, 409, vec![0; MAX_OTHER_RESPONSE + 10], 6, true),
+        (s, 200, vec![0; MAX_LIST_RESPONSE + 10], 6, true),
+    ];
+    for (i, (call, status, body, want, large)) in cases.into_iter().enumerate() {
+        let (url, _) = serve(status, body.clone());
+        let builtin = call(&config(&url, &key));
+        let rec = Recorder::default();
+        let len = body.len();
+        rec.reply.replace(Some((status, body)));
+        let own = call(&custom("https://vss.test/vss", &key, &rec));
+        // The writer stops one byte over the cap and takes the whole body below it.
+        let stop = if large {
+            (len - 10, true)
+        } else {
+            (len, false)
+        };
+        let last = &rec.sent.borrow()[0];
+        assert_eq!((last.accepted, last.stopped), stop, "case {i}");
+        assert_eq!((builtin.0, own.0), (want, want), "case {i}");
+        assert_eq!(too_large(&builtin.2), large, "case {i}");
+        assert_eq!(too_large(&own.2), large, "case {i}");
+    }
+    // A network error shows neither the URL nor the token.
+    let rec = Recorder::default();
+    let (code, _, data) = read_all(&custom("https://vss.test/s3cr3t", &key, &rec));
+    let data = String::from_utf8(data).unwrap();
+    assert_eq!(code, 4);
+    assert!(!data.contains("s3cr3t"), "{data}");
+    assert!(
+        !data.contains(&rec.sent.borrow()[0].authorization),
+        "{data}"
+    );
+    // Plain HTTP to a host that is not loopback is still refused.
+    let rec = Recorder::default();
+    assert_eq!(read_all(&custom("http://0.0.0.0/vss", &key, &rec)).0, 6);
+    assert!(rec.sent.borrow().is_empty());
 }
 
 #[test]
