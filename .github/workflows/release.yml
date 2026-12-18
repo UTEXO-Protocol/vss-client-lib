@@ -72,25 +72,25 @@ jobs:
         with:
           name: xcframework
           path: dist/
-      - name: Bare prebuilds
-        working-directory: bindings/bare
+      - name: Addon prebuilds
+        working-directory: bindings/js
         run: |
           npm ci
           for t in "darwin aarch64-apple-darwin" "ios aarch64-apple-ios" "ios aarch64-apple-ios-sim --simulator"; do
             set -- $t
-            cargo build -p vss-client-native --release --target "$2"
+            cargo build -p vss-client-js --release --target "$2"
             rm -rf build
-            VSS_CLIENT_LIB="$GITHUB_WORKSPACE/target/$2/release/libvss_client.a" npx bare-make generate --platform "$1" --arch arm64 ${3:-}
+            VSS_ADDON_LIB="$GITHUB_WORKSPACE/target/$2/release/libvss_client_js.a" npx bare-make generate --platform "$1" --arch arm64 ${3:-}
             npx bare-make build
             npx bare-make install
           done
       - uses: actions/upload-artifact@v4
         with:
           name: bare-apple
-          path: bindings/bare/prebuilds/
-      - name: Bare smoke
-        working-directory: bindings/bare
-        run: mkdir -p smoke && npm test -- smoke
+          path: bindings/js/prebuilds/
+      - name: Addon smoke
+        working-directory: bindings/js
+        run: rm -rf smoke && mkdir -p smoke/bare smoke/node && npm test -- smoke/bare && npm run test:node -- smoke/node
       # Swift loads the packaged XCFramework on a simulator, which shares the host network.
       - name: Swift smoke
         run: |
@@ -119,12 +119,12 @@ jobs:
           ndk-version: r27c
       - run: |
           cargo install cargo-ndk --locked
-          cargo ndk -t arm64-v8a build -p vss-client-native --release
+          cargo ndk -t arm64-v8a build -p vss-client-js --release
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
-      - working-directory: bindings/bare
+      - working-directory: bindings/js
         env:
-          VSS_CLIENT_LIB: ${{ github.workspace }}/target/aarch64-linux-android/release/libvss_client.a
+          VSS_ADDON_LIB: ${{ github.workspace }}/target/aarch64-linux-android/release/libvss_client_js.a
           ANDROID_NDK_LATEST_HOME: ${{ steps.ndk.outputs.ndk-path }}
         run: |
           npm ci
@@ -134,7 +134,35 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: bare-android-arm64
-          path: bindings/bare/prebuilds/
+          path: bindings/js/prebuilds/
+
+  linux:
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-latest, arch: x64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: sudo apt-get update && sudo apt-get install -y lld
+      - run: cargo build -p vss-client-js --release
+      - working-directory: bindings/js
+        run: |
+          npm ci
+          npx bare-make generate
+          npx bare-make build
+          npx bare-make install
+          node test/load.js
+          node node_modules/bare/bin/bare test/load.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prebuild-linux-${{ matrix.arch }}
+          path: bindings/js/prebuilds/
 
   # JNA loads the packaged AAR on an emulator. The host is 10.0.2.2 there.
   aar-smoke:
@@ -168,7 +196,7 @@ jobs:
 
   publish:
     if: github.ref_type == 'tag'
-    needs: [server, aar, aar-smoke, apple, bare-android]
+    needs: [server, aar, aar-smoke, apple, bare-android, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -178,9 +206,10 @@ jobs:
         with:
           path: artifacts/
       - run: |
-          mkdir -p dist bindings/bare/prebuilds
+          mkdir -p dist bindings/js/prebuilds
           cp artifacts/aar/* artifacts/xcframework/* dist/
-          for d in artifacts/bare-*; do cp -R "$d"/* bindings/bare/prebuilds/; done
+          for d in artifacts/bare-* artifacts/prebuild-*; do cp -R "$d"/* bindings/js/prebuilds/; done
+          for p in linux-x64 linux-arm64 darwin-arm64 ios-arm64 ios-arm64-simulator android-arm64; do test -f bindings/js/prebuilds/$p/utexo__vss-client.bare; done
       - name: GitHub release with the XCFramework
         env:
           GH_TOKEN: ${{ github.token }}
@@ -209,7 +238,7 @@ jobs:
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
-      - working-directory: bindings/bare
+      - working-directory: bindings/js
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish --access public

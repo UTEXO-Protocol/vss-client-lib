@@ -13,7 +13,7 @@ Status: nothing is published yet.
 | `src/` | the core: `KvStore`, `VssStore`, SigsAuth, the transports and the protobuf messages |
 | `src/backup/` | the backup layer: blob v1 and the upload rules |
 | `bindings/native/` | the C library `vss_client`, its header `include/vss_client.h`, its package `vss-client-native`, the scripts for the AAR `com.utexo:vss-client-lib-android` and the XCFramework `VssClient` |
-| `bindings/bare/` | the Bare addon `@utexo/vss-client-bare`, over the C library |
+| `bindings/js/` | the napi-rs addon `@utexo/vss-client` for Node.js and Bare, over the crate |
 | `tests/` | unit, fixture and real-server tests; `tests/server/` runs vss-server with SigsAuth |
 
 ## Features
@@ -172,7 +172,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 The save before `commit` must survive power loss: a lost attempt id turns a lost response into a false `Conflict`. The sample keeps the state in a file. It writes a temporary file, syncs it, renames it over the state file and syncs the parent directory. A platform keeps the state wherever it can save it that durably before the write. The sample needs `serde_json = "1"` as a direct dependency.
 
-## C library and Bare addon
+## C library
 
 The C library enables `backup`.
 
@@ -192,11 +192,17 @@ void      vss_free(VssReply *r);
 - Call the library from a worker thread. Each call blocks until it is done.
 - Bad input returns 6 and sends nothing. A second `vss_commit` of one preparation returns 6.
 - `vss_free` frees any reply and clears secret buffers.
-- `VssConfig.encryption_key` (32 bytes) seals and opens the backup, and `signing_key` (32 bytes) signs the requests. A missing key, a key that is not 32 bytes, or two equal keys makes each call return 6, and nothing is sent. In Bare the keys are `encryptionKey` and `signingKey`, each a 32-byte `Uint8Array`. On such a config, `target` resolves to `null`, and `read`, `prepare` and `version` resolve to code 6.
-- `VssConfig.allow_plain_http` set to 1 allows `http://` to any host, as `allow_plain_http` does in Rust. In Bare it is an own property `allowPlainHttp: true`. Without it, `http://` to a host that is not loopback returns 6, and nothing is sent.
+- `VssConfig.encryption_key` (32 bytes) seals and opens the backup, and `signing_key` (32 bytes) signs the requests. A missing key, a key that is not 32 bytes, or two equal keys makes each call return 6, and nothing is sent. In JavaScript the keys are `encryptionKey` and `signingKey`, each a 32-byte `Uint8Array`. On such a config, `target` resolves to `null`, and `read`, `prepare` and `version` resolve to code 6.
+- `VssConfig.allow_plain_http` set to 1 allows `http://` to any host, as `allow_plain_http` does in Rust. In JavaScript it is an own property `allowPlainHttp: true`. Without it, `http://` to a host that is not loopback returns 6, and nothing is sent.
 - `vss_stored_version` reads only the version and downloads no backup, unless the network holds `\`, `_` or `%`. Code 1: no backup.
 
-`@utexo/vss-client-bare` gives the same calls as promises (`target`, `prepare`, `commit`, `release`, `read`, `version`) and runs each one on a worker thread.
+## JavaScript addon
+
+`@utexo/vss-client` gives the same calls as promises (`target`, `prepare`, `commit`, `release`, `read`, `version`). Each call runs on a libuv worker, never on the event loop. It is a napi-rs addon over the crate.
+
+One `.bare` file per platform serves both runtimes: Bare loads it with `require.addon`, and Node.js with `process.dlopen`. Prebuilds: Node.js on linux-x64, linux-arm64 and darwin-arm64; Bare on darwin-arm64, ios-arm64, ios-arm64-simulator and android-arm64.
+
+The napi crates are pinned to `napi =3.9.0` (feature `napi3` only), `napi-derive =3.5.6` and `napi-sys =3.2.1`. Bare swaps the finalizer arguments of a thread-safe function (holepunchto/libnapi#13). In 3.9.0 an `async fn` creates no thread-safe-function finalizer. Later napi-rs adds one, and any `ThreadsafeFunction` crashes Bare. `bindings/js/check-pin.sh` refuses another version, another napi feature and any thread-safe function. The custom transport comes to JavaScript after that fix.
 
 ## Current users
 
@@ -204,7 +210,7 @@ void      vss_free(VssReply *r);
 |---|---|---|
 | rgb-lib-wasm | the crate, by git tag | `fetch`, `backup` |
 | the React Native RGB SDK | the C library, as an AAR and an XCFramework | `native`, `backup` |
-| RGB wallets in WDK, on Bare | the C library, through `@utexo/vss-client-bare` | `native`, `backup` |
+| RGB wallets in WDK, on Bare | the addon `@utexo/vss-client` | `native`, `backup` |
 
 ## Test
 
@@ -217,12 +223,13 @@ Against a real vss-server:
 
 ```sh
 cargo build -p vss-client-native --release
-(cd bindings/bare && npm ci && npx bare-make generate && npx bare-make build && npx bare-make install)
+cargo build -p vss-client-js --release
+(cd bindings/js && npm ci && npx bare-make generate && npx bare-make build && npx bare-make install)
 docker compose -f tests/server/docker-compose.yml up -d --build --wait
 tests/server/wait.sh
 cargo test --features native,backup --test server -- --ignored
 cargo test -p vss-client-native -- --ignored
-(cd bindings/bare && mkdir -p smoke && npm test -- smoke)
+(cd bindings/js && rm -rf smoke && mkdir -p smoke/bare smoke/node && npm test -- smoke/bare && npm run test:node -- smoke/node)
 docker compose -f tests/server/docker-compose.yml down -v
 ```
 
