@@ -4,6 +4,7 @@
 use secp256k1::{Secp256k1, SecretKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 use super::{BACKUP_NAMESPACE, blob_id, open, seal};
 use crate::{Error, KvStore, MAX_VERSION, StoredValue, check_new_version};
@@ -155,6 +156,67 @@ impl PreparedUpload<'_> {
             },
             Err(e) => Err(e),
         }
+    }
+}
+
+/// A backup that owns its store and keys. It is `Send + 'static` when `S` is.
+pub struct OwnedBackup<S> {
+    pub store: S,
+    pub key: String,
+    pub fingerprint: String,
+    pub encryption_key: Zeroizing<[u8; 32]>,
+}
+
+impl<S: KvStore> OwnedBackup<S> {
+    /// Borrow it as a [`Backup`].
+    pub fn backup(&self) -> Backup<'_> {
+        Backup {
+            store: &self.store,
+            key: self.key.clone(),
+            fingerprint: &self.fingerprint,
+            encryption_key: &self.encryption_key,
+        }
+    }
+
+    /// As [`Backup::prepare`], with an upload that owns the backup.
+    pub async fn prepare(
+        self,
+        payload: &[u8],
+        state: TargetState,
+    ) -> Result<OwnedUpload<S>, Error> {
+        let PreparedUpload { blob, state, .. } = self.backup().prepare(payload, state).await?;
+        Ok(OwnedUpload {
+            backup: Box::new(self),
+            blob,
+            state,
+        })
+    }
+}
+
+/// A sealed upload that owns its backup. The caller saves [`OwnedUpload::state`] before
+/// [`OwnedUpload::commit`].
+pub struct OwnedUpload<S> {
+    /// Boxed: a move of the upload copies no key, and the drop wipes the keys in place.
+    backup: Box<OwnedBackup<S>>,
+    blob: Vec<u8>,
+    state: TargetState,
+}
+
+impl<S: KvStore> OwnedUpload<S> {
+    /// The state to save before the commit.
+    pub fn state(&self) -> &TargetState {
+        &self.state
+    }
+
+    /// Write the blob at the known version. Return the new version.
+    pub async fn commit(self) -> Result<i64, Error> {
+        PreparedUpload {
+            backup: &self.backup.backup(),
+            blob: self.blob,
+            state: self.state,
+        }
+        .commit()
+        .await
     }
 }
 

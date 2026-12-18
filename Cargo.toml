@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "bindings/native"]
+members = [".", "bindings/native", "bindings/js"]
 
 [package]
 name = "vss-client-lib"
@@ -13,7 +13,7 @@ publish = false
 default = []
 fetch = ["dep:gloo-net", "dep:js-sys", "dep:web-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures"]
 native = ["dep:reqwest", "dep:futures-executor"]
-backup = ["dep:chacha20poly1305", "dep:hkdf", "dep:getrandom", "dep:serde", "dep:serde_json"]
+backup = ["dep:chacha20poly1305", "dep:hkdf", "dep:getrandom", "dep:serde", "dep:serde_json", "dep:zeroize"]
 
 [dependencies]
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"], optional = true }
@@ -31,6 +31,7 @@ gloo-net = { version = "0.6", optional = true, default-features = false, feature
 js-sys = { version = "0.3", optional = true }
 wasm-bindgen = { version = "0.2", optional = true }
 wasm-bindgen-futures = { version = "0.4", optional = true }
+zeroize = { version = "1", optional = true }
 web-sys = { version = "0.3", optional = true, features = ["AbortSignal", "ReadableStream", "ReadableStreamDefaultReader", "RequestRedirect"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]

@@ -58,3 +58,23 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+impl Error {
+    /// The code of the C library and the JS addon: 2 conflict, 3 auth, 4 network, 5 invalid
+    /// backup, 6 other.
+    pub fn code(&self) -> i32 {
+        match self {
+            Error::Conflict { .. } => 2,
+            Error::Auth { .. } => 3,
+            Error::InvalidResponse {
+                status: 401 | 403, ..
+            } => 3,
+            Error::Network { .. } => 4,
+            Error::InvalidBlob
+            | Error::UnsupportedVersion { .. }
+            | Error::FingerprintMismatch
+            | Error::Decryption => 5,
+            _ => 6,
+        }
+    }
+}

@@ -13,6 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: napi pin
+        run: bindings/js/check-pin.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -65,18 +67,28 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y lld
       - run: cargo build -p vss-client-native --release
       - run: test -f target/release/libvss_client.so && test -f target/release/libvss_client.a
-      - working-directory: bindings/bare
+      - run: cargo build -p vss-client-js --release
+      - working-directory: bindings/js
         run: |
           npm ci
           npx bare-make generate
           npx bare-make build
           npx bare-make install
+      - name: Addon imports
+        working-directory: bindings/js
+        run: |
+          f=prebuilds/linux-x64/utexo__vss-client.bare
+          nm -D --undefined-only "$f" | awk '{print $2}' | grep -E '^(napi|node_api)_' | sort -u > need
+          nm -D --defined-only node_modules/bare-runtime-linux-x64/bin/bare | awk '{print $3}' | sort -u > have
+          test -z "$(comm -23 need have)"
+          grep -qx napi_create_async_work need
+          ! grep -i threadsafe need
       - run: docker compose -f tests/server/docker-compose.yml up -d --build --wait
       - run: tests/server/wait.sh
       - run: cargo test --features native,backup --test server -- --ignored
       - run: cargo test -p vss-client-native -- --ignored
-      - working-directory: bindings/bare
-        run: mkdir -p smoke && npm test -- smoke
+      - working-directory: bindings/js
+        run: rm -rf smoke && mkdir -p smoke/bare smoke/node && npm test -- smoke/bare && npm run test:node -- smoke/node
       - if: always()
         run: docker compose -f tests/server/docker-compose.yml down -v
 

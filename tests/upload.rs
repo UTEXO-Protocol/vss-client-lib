@@ -188,6 +188,13 @@ fn dropped_response_then_next_upload() {
     );
 }
 
+#[cfg(feature = "native")]
+#[test]
+fn owned_upload_is_send_static() {
+    fn send<T: Send + 'static>() {}
+    send::<OwnedUpload<VssStore<NativeTransport>>>();
+}
+
 #[test]
 fn duplicate_delivery_counts_as_done() {
     let mem = Server::default();

@@ -4,7 +4,9 @@ mod blob;
 mod upload;
 
 pub use blob::{SealedBlob, blob_id, open, seal, seal_with};
-pub use upload::{Backup, PreparedUpload, TargetState, pubkey_hex, target_label};
+pub use upload::{
+    Backup, OwnedBackup, OwnedUpload, PreparedUpload, TargetState, pubkey_hex, target_label,
+};
 
 /// Namespace of the wallet backup.
 pub const BACKUP_NAMESPACE: &str = "backup";
