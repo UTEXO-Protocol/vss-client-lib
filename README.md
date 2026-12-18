@@ -186,6 +186,7 @@ int32_t   vss_code(const VssReply *r);  // 0 ok, 1 not found, 2 conflict, 3 auth
 int64_t   vss_version(const VssReply *r);
 VssSlice  vss_data(const VssReply *r);
 void      vss_free(VssReply *r);
+int32_t   vss_body_write(VssBody *body, VssSlice bytes);
 ```
 
 - The archive moves by path, so it never passes through JavaScript.
@@ -194,6 +195,7 @@ void      vss_free(VssReply *r);
 - `vss_free` frees any reply and clears secret buffers.
 - `VssConfig.encryption_key` (32 bytes) seals and opens the backup, and `signing_key` (32 bytes) signs the requests. A missing key, a key that is not 32 bytes, or two equal keys makes each call return 6, and nothing is sent. In JavaScript the keys are `encryptionKey` and `signingKey`, each a 32-byte `Uint8Array`. On such a config, `target` resolves to `null`, and `read`, `prepare` and `version` resolve to code 6.
 - `VssConfig.allow_plain_http` set to 1 allows `http://` to any host, as `allow_plain_http` does in Rust. In JavaScript it is an own property `allowPlainHttp: true`. Without it, `http://` to a host that is not loopback returns 6, and nothing is sent.
+- `VssConfig.post`, when set, sends every request in place of the built-in client, with `post_ctx` as its first argument. It gets a `VssRequest`: the URL, the `Authorization` header, the body, the timeout in ms and the response limit. It sets the status first, gives the body to `vss_body_write` until that returns 0 or the body ends, and returns 0. It returns nonzero on a network error (code 4). It sends `content-type: application/octet-stream`, follows no redirect and does not retry. The library still refuses plain HTTP to a host that is not loopback, refuses a body over the endpoint's limit, and puts no key or token in its errors. `post_ctx` stays valid until the call returns, and for `vss_prepare` until its reply is committed or freed. NULL uses the built-in client.
 - `vss_stored_version` reads only the version and downloads no backup, unless the network holds `\`, `_` or `%`. Code 1: no backup.
 
 ## JavaScript addon
