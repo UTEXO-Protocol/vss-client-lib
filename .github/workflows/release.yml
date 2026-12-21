@@ -216,23 +216,23 @@ jobs:
         run: gh release create "$GITHUB_REF_NAME" dist/VssClient.xcframework.zip dist/VssClient.xcframework.zip.sha256 --notes-file dist/VssClient.xcframework.zip.sha256
       - name: Maven Central
         env:
-          CENTRAL_USER: ${{ secrets.CENTRAL_USER }}
-          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
-          GPG_KEY: ${{ secrets.GPG_KEY }}
+          MAVENCENTRAL_USERNAME: ${{ secrets.MAVENCENTRAL_USERNAME }}
+          MAVENCENTRAL_PASSWORD: ${{ secrets.MAVENCENTRAL_PASSWORD }}
+          GPG_SECRET_KEY: ${{ secrets.GPG_SECRET_KEY }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
           v="${GITHUB_REF_NAME#v}"
           d=bundle/com/utexo/vss-client-lib-android/$v
           mkdir -p "$d"
           cp dist/vss-client-lib-android-$v.aar dist/vss-client-lib-android-$v.pom dist/vss-client-lib-android-$v-*.jar "$d/"
-          echo "$GPG_KEY" | gpg --batch --import
+          echo "$GPG_SECRET_KEY" | gpg --batch --import
           for f in "$d"/*; do
             gpg --batch --pinentry-mode loopback --passphrase "$GPG_PASSPHRASE" -ab "$f"
             md5sum "$f" | cut -d' ' -f1 > "$f.md5"
             sha1sum "$f" | cut -d' ' -f1 > "$f.sha1"
           done
           (cd bundle && zip -qr ../central.zip com)
-          curl -fsS -H "Authorization: Bearer $(printf '%s:%s' "$CENTRAL_USER" "$CENTRAL_PASSWORD" | base64 -w0)" \
+          curl -fsS -H "Authorization: Bearer $(printf '%s:%s' "$MAVENCENTRAL_USERNAME" "$MAVENCENTRAL_PASSWORD" | base64 -w0)" \
             -F bundle=@central.zip "https://central.sonatype.com/api/v1/publisher/upload?publishingType=AUTOMATIC"
       - uses: actions/setup-node@v4
         with:
