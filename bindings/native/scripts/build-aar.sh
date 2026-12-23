@@ -25,10 +25,21 @@ cat > "$ROOT/dist/vss-client-lib-android-$VERSION.pom" <<XML
   <packaging>aar</packaging>
   <name>vss-client-lib-android</name>
   <description>VSS client with an optional backup layer</description>
-  <url>https://github.com/dcorral/vss-client-lib</url>
+  <url>https://github.com/UTEXO-Protocol/vss-client-lib</url>
   <licenses><license><name>MIT</name><url>https://opensource.org/licenses/MIT</url></license></licenses>
-  <developers><developer><name>UTEXO</name></developer></developers>
-  <scm><url>https://github.com/dcorral/vss-client-lib</url></scm>
+  <developers>
+    <developer>
+      <id>UTEXO-Protocol</id>
+      <name>UTEXO</name>
+      <organization>UTEXO</organization>
+      <organizationUrl>https://github.com/UTEXO-Protocol</organizationUrl>
+    </developer>
+  </developers>
+  <scm>
+    <connection>scm:git:https://github.com/UTEXO-Protocol/vss-client-lib.git</connection>
+    <developerConnection>scm:git:ssh://git@github.com/UTEXO-Protocol/vss-client-lib.git</developerConnection>
+    <url>https://github.com/UTEXO-Protocol/vss-client-lib</url>
+  </scm>
 </project>
 XML
 for c in sources javadoc; do

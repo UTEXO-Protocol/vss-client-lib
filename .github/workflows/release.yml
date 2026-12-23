@@ -47,11 +47,11 @@ jobs:
       - run: bindings/native/scripts/build-aar.sh "${REL#v}"
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
-      - run: bindings/scripts/check-elf.sh android dist/*.aar
       - uses: actions/upload-artifact@v4
         with:
           name: aar
           path: dist/
+          overwrite: true
 
   # All Apple work shares one macOS runner: GitHub's macOS runners are scarce, and one job waits once.
   apple:
@@ -73,6 +73,7 @@ jobs:
         with:
           name: xcframework
           path: dist/
+          overwrite: true
       - name: Addon prebuilds
         working-directory: bindings/js
         run: |
@@ -89,6 +90,7 @@ jobs:
         with:
           name: bare-apple
           path: bindings/js/prebuilds/
+          overwrite: true
       - name: Addon smoke
         working-directory: bindings/js
         run: rm -rf smoke && mkdir -p smoke/bare smoke/node && npm test -- smoke/bare && npm run test:node -- smoke/node
@@ -132,11 +134,11 @@ jobs:
           npx bare-make generate --platform android --arch arm64
           npx bare-make build
           npx bare-make install
-      - run: bindings/scripts/check-elf.sh android bindings/js/prebuilds/*/*.bare
       - uses: actions/upload-artifact@v4
         with:
           name: bare-android-arm64
           path: bindings/js/prebuilds/
+          overwrite: true
 
   linux:
     strategy:
@@ -165,11 +167,11 @@ jobs:
           npx bare-make install
           node test/load.js
           node node_modules/bare/bin/bare test/load.js
-      - run: bindings/scripts/check-elf.sh linux bindings/js/prebuilds/*/*.bare
       - uses: actions/upload-artifact@v4
         with:
           name: prebuild-linux-${{ matrix.arch }}
           path: bindings/js/prebuilds/
+          overwrite: true
 
   # JNA loads the packaged AAR on an emulator. The host is 10.0.2.2 there.
   aar-smoke:
@@ -201,51 +203,77 @@ jobs:
           arch: x86_64
           script: gradle -p bindings/native/smoke/android connectedDebugAndroidTest -Paar="$PWD/dist/vss-client-lib-android-${REL#v}.aar"
 
+  # Checks and packs the files that ship. Nothing here is public.
+  package:
+    needs: [aar, apple, bare-android, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bindings/scripts/check-version.sh "$TAG"
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts/
+      - run: |
+          mkdir -p package bindings/js/prebuilds
+          v="${REL#v}"
+          a=artifacts/aar/vss-client-lib-android-$v
+          cp "$a.aar" "$a.pom" "$a-sources.jar" "$a-javadoc.jar" package/
+          cp artifacts/xcframework/VssClient.xcframework.zip artifacts/xcframework/VssClient.xcframework.zip.sha256 package/
+          for d in artifacts/bare-* artifacts/prebuild-*; do cp -R "$d"/* bindings/js/prebuilds/; done
+      - run: |
+          bindings/scripts/check-elf.sh android package/*.aar bindings/js/prebuilds/android-arm64/*.bare
+          bindings/scripts/check-elf.sh linux bindings/js/prebuilds/linux-x64/*.bare bindings/js/prebuilds/linux-arm64/*.bare
+      - name: Maven bundle, signed with a throwaway key
+        run: |
+          export GPG_PASSPHRASE=throwaway
+          gpg --batch --pinentry-mode loopback --passphrase "$GPG_PASSPHRASE" --quick-generate-key throwaway ed25519 sign 1d
+          GPG_SECRET_KEY=$(gpg --batch --pinentry-mode loopback --passphrase "$GPG_PASSPHRASE" --armor --export-secret-keys throwaway)
+          export GPG_SECRET_KEY
+          bindings/scripts/maven-bundle.sh package "${REL#v}" "$RUNNER_TEMP/central.zip"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - working-directory: bindings/js
+        run: npm pack --pack-destination ../../package
+      - run: |
+          git rev-parse HEAD > package/COMMIT
+          cd package
+          sha256sum -- * > "$RUNNER_TEMP/sums"
+          mv "$RUNNER_TEMP/sums" SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: package/
+          overwrite: true
+
+  # After a failure, fix the cause and run the job again. It continues with the files of the draft release.
   publish:
     if: github.ref_type == 'tag'
-    needs: [server, aar, aar-smoke, apple, bare-android, linux]
+    needs: [server, aar-smoke, apple, package]
     runs-on: ubuntu-latest
+    timeout-minutes: 120
+    concurrency:
+      group: publish
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          path: artifacts/
-      - run: |
-          mkdir -p dist bindings/js/prebuilds
-          cp artifacts/aar/* artifacts/xcframework/* dist/
-          for d in artifacts/bare-* artifacts/prebuild-*; do cp -R "$d"/* bindings/js/prebuilds/; done
-          for p in linux-x64 linux-arm64 darwin-arm64 ios-arm64 ios-arm64-simulator android-arm64; do test -f bindings/js/prebuilds/$p/utexo__vss-client.bare; done
-      - name: GitHub release with the XCFramework
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/VssClient.xcframework.zip dist/VssClient.xcframework.zip.sha256 --notes-file dist/VssClient.xcframework.zip.sha256
-      - name: Maven Central
-        env:
-          MAVENCENTRAL_USERNAME: ${{ secrets.MAVENCENTRAL_USERNAME }}
-          MAVENCENTRAL_PASSWORD: ${{ secrets.MAVENCENTRAL_PASSWORD }}
-          GPG_SECRET_KEY: ${{ secrets.GPG_SECRET_KEY }}
-          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
-        run: |
-          v="${GITHUB_REF_NAME#v}"
-          d=bundle/com/utexo/vss-client-lib-android/$v
-          mkdir -p "$d"
-          cp dist/vss-client-lib-android-$v.aar dist/vss-client-lib-android-$v.pom dist/vss-client-lib-android-$v-*.jar "$d/"
-          echo "$GPG_SECRET_KEY" | gpg --batch --import
-          for f in "$d"/*; do
-            gpg --batch --pinentry-mode loopback --passphrase "$GPG_PASSPHRASE" -ab "$f"
-            md5sum "$f" | cut -d' ' -f1 > "$f.md5"
-            sha1sum "$f" | cut -d' ' -f1 > "$f.sha1"
-          done
-          (cd bundle && zip -qr ../central.zip com)
-          curl -fsS -H "Authorization: Bearer $(printf '%s:%s' "$MAVENCENTRAL_USERNAME" "$MAVENCENTRAL_PASSWORD" | base64 -w0)" \
-            -F bundle=@central.zip "https://central.sonatype.com/api/v1/publisher/upload?publishingType=AUTOMATIC"
+          name: package
+          path: package
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
-      - working-directory: bindings/js
+      - run: bindings/scripts/publish.sh package "$GITHUB_REF_NAME"
         env:
+          GH_TOKEN: ${{ github.token }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --access public
+          MAVENCENTRAL_USERNAME: ${{ secrets.MAVENCENTRAL_USERNAME }}
+          MAVENCENTRAL_PASSWORD: ${{ secrets.MAVENCENTRAL_PASSWORD }}
+          GPG_SECRET_KEY: ${{ secrets.GPG_SECRET_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
