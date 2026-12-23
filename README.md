@@ -4,7 +4,37 @@ A Rust client for LDK's Versioned Storage Service (VSS). It runs in the browser 
 
 The optional `backup` feature adds an encrypted backup layer.
 
-Status: nothing is published yet.
+## Get 0.1.0
+
+**Rust**, from the git tag. The crate is not on crates.io.
+
+```toml
+[dependencies]
+vss-client-lib = { git = "https://github.com/UTEXO-Protocol/vss-client-lib.git", tag = "v0.1.0", features = ["native", "backup"] }
+```
+
+**Android**, from Maven Central. The library loads through JNA.
+
+```groovy
+implementation 'com.utexo:vss-client-lib-android:0.1.0@aar'
+implementation 'net.java.dev.jna:jna:5.17.0@aar'
+```
+
+**iOS**, from the GitHub release. The checksum is in `VssClient.xcframework.zip.sha256` of the same release.
+
+```swift
+.binaryTarget(
+    name: "VssClient",
+    url: "https://github.com/UTEXO-Protocol/vss-client-lib/releases/download/v0.1.0/VssClient.xcframework.zip",
+    checksum: "<checksum>"
+)
+```
+
+**JavaScript**, for Node.js and Bare, from npm.
+
+```sh
+npm install @utexo/vss-client@0.1.0
+```
 
 ## Layout
 
@@ -14,6 +44,7 @@ Status: nothing is published yet.
 | `src/backup/` | the backup layer: blob v1 and the upload rules |
 | `bindings/native/` | the C library `vss_client`, its header `include/vss_client.h`, its package `vss-client-native`, the scripts for the AAR `com.utexo:vss-client-lib-android` and the XCFramework `VssClient` |
 | `bindings/js/` | the napi-rs addon `@utexo/vss-client` for Node.js and Bare, over the crate |
+| `bindings/scripts/` | the version and ELF checks, the Maven bundle and the publish scripts of the release |
 | `tests/` | unit, fixture and real-server tests; `tests/server/` runs vss-server with SigsAuth |
 
 ## Features
@@ -202,7 +233,7 @@ int32_t   vss_body_write(VssBody *body, VssSlice bytes);
 
 `@utexo/vss-client` gives the same calls as promises (`target`, `prepare`, `commit`, `release`, `read`, `version`). Each call runs on a libuv worker, never on the event loop. It is a napi-rs addon over the crate.
 
-One `.bare` file per platform serves both runtimes: Bare loads it with `require.addon`, and Node.js with `process.dlopen`. Prebuilds: Node.js on linux-x64, linux-arm64 and darwin-arm64; Bare on darwin-arm64, ios-arm64, ios-arm64-simulator and android-arm64.
+One `.bare` file per platform serves both runtimes: Bare loads it with `require.addon`, and Node.js with `process.dlopen`. Prebuilds: Node.js on linux-x64 and linux-arm64 (glibc 2.35 or newer) and darwin-arm64; Bare on darwin-arm64, ios-arm64, ios-arm64-simulator and android-arm64.
 
 The napi crates are pinned to `napi =3.9.0` (feature `napi3` only), `napi-derive =3.5.6` and `napi-sys =3.2.1`. Bare swaps the finalizer arguments of a thread-safe function (holepunchto/libnapi#13). In 3.9.0 an `async fn` creates no thread-safe-function finalizer. Later napi-rs adds one, and any `ThreadsafeFunction` crashes Bare. `bindings/js/check-pin.sh` refuses another version, another napi feature and any thread-safe function. The custom transport comes to JavaScript after that fix.
 

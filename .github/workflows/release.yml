@@ -236,7 +236,23 @@ jobs:
         with:
           node-version: 22
       - working-directory: bindings/js
-        run: npm pack --pack-destination ../../package
+        run: |
+          npm ci
+          npx tsc --strict --noEmit test/types.ts
+          packed=$(npm pack --json --pack-destination ../../package)
+          diff - <(jq -r '.[].files[].path' <<< "$packed" | LC_ALL=C sort) <<'FILES'
+          LICENSE
+          README.md
+          index.d.ts
+          index.js
+          package.json
+          prebuilds/android-arm64/utexo__vss-client.bare
+          prebuilds/darwin-arm64/utexo__vss-client.bare
+          prebuilds/ios-arm64-simulator/utexo__vss-client.bare
+          prebuilds/ios-arm64/utexo__vss-client.bare
+          prebuilds/linux-arm64/utexo__vss-client.bare
+          prebuilds/linux-x64/utexo__vss-client.bare
+          FILES
       - run: |
           git rev-parse HEAD > package/COMMIT
           cd package

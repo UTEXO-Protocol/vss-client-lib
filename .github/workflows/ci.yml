@@ -17,6 +17,8 @@ jobs:
         run: bindings/js/check-pin.sh
       - name: Package versions
         run: bindings/scripts/check-version.sh
+      - name: npm licence
+        run: cmp LICENSE bindings/js/LICENSE
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
