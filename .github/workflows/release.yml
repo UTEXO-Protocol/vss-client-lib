@@ -4,7 +4,7 @@ on:
   push:
     tags: ["v*"]
   pull_request:
-    paths: ["bindings/**", ".github/workflows/release.yml"]
+    paths: ["bindings/**", ".github/workflows/release.yml", "Cargo.toml", "Cargo.lock"]
 
 env:
   CARGO_TERM_COLOR: always
@@ -47,6 +47,7 @@ jobs:
       - run: bindings/native/scripts/build-aar.sh "${REL#v}"
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+      - run: bindings/scripts/check-elf.sh android dist/*.aar
       - uses: actions/upload-artifact@v4
         with:
           name: aar
@@ -131,6 +132,7 @@ jobs:
           npx bare-make generate --platform android --arch arm64
           npx bare-make build
           npx bare-make install
+      - run: bindings/scripts/check-elf.sh android bindings/js/prebuilds/*/*.bare
       - uses: actions/upload-artifact@v4
         with:
           name: bare-android-arm64
@@ -143,13 +145,17 @@ jobs:
           - { runner: ubuntu-latest, arch: x64 }
           - { runner: ubuntu-24.04-arm, arch: arm64 }
     runs-on: ${{ matrix.runner }}
+    # The prebuilds need the glibc of this image or an older one.
+    container: ubuntu:22.04
     steps:
+      - run: apt-get update && apt-get install -y build-essential ca-certificates clang curl git lld
+        env:
+          DEBIAN_FRONTEND: noninteractive
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: sudo apt-get update && sudo apt-get install -y lld
       - run: cargo build -p vss-client-js --release
       - working-directory: bindings/js
         run: |
@@ -159,6 +165,7 @@ jobs:
           npx bare-make install
           node test/load.js
           node node_modules/bare/bin/bare test/load.js
+      - run: bindings/scripts/check-elf.sh linux bindings/js/prebuilds/*/*.bare
       - uses: actions/upload-artifact@v4
         with:
           name: prebuild-linux-${{ matrix.arch }}

@@ -2,6 +2,8 @@ cmake_minimum_required(VERSION 3.25)
 
 find_package(cmake-bare REQUIRED PATHS node_modules/cmake-bare)
 
+# Google Play needs 16 KB pages. The NDK reads this in project().
+set(ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES ON)
 project(vss_client C)
 
 if(DEFINED ENV{VSS_ADDON_LIB})
