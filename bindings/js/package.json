@@ -3,9 +3,19 @@
   "version": "0.1.0",
   "description": "VSS client for Node.js and Bare",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/UTEXO-Protocol/vss-client-lib.git",
+    "directory": "bindings/js"
+  },
+  "homepage": "https://github.com/UTEXO-Protocol/vss-client-lib/tree/main/bindings/js#readme",
+  "bugs": {
+    "url": "https://github.com/UTEXO-Protocol/vss-client-lib/issues"
+  },
   "main": "index.js",
+  "types": "index.d.ts",
   "addon": true,
-  "files": ["index.js", "prebuilds"],
+  "files": ["index.js", "index.d.ts", "prebuilds"],
   "scripts": {
     "test": "UV_THREADPOOL_SIZE=1 node node_modules/bare/bin/bare test/smoke.js",
     "test:node": "UV_THREADPOOL_SIZE=1 node test/smoke.js"
@@ -18,6 +28,7 @@
     "bare-structured-clone": "^2.0.1",
     "bare-subprocess": "^6.2.3",
     "bare-tcp": "^2.6.1",
-    "cmake-bare": "^1.15.0"
+    "cmake-bare": "^1.15.0",
+    "typescript": "6.0.3"
   }
 }

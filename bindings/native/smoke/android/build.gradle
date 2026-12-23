@@ -13,7 +13,7 @@ android {
 
 dependencies {
     implementation files(providers.gradleProperty('aar').get())
-    implementation 'net.java.dev.jna:jna:5.14.0@aar'
+    implementation 'net.java.dev.jna:jna:5.17.0@aar'
     androidTestImplementation 'androidx.test:runner:1.6.2'
     androidTestImplementation 'androidx.test.ext:junit:1.2.1'
 }
